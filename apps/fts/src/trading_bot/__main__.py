@@ -70,7 +70,7 @@ def main() -> None:
 
     # 1a. The strategy version: stable across restarts (M3)
     try:
-        ids = deployment_ids(task_config, GitCodeVersion())
+        ids = deployment_ids(task_config, GitCodeVersion(exclude=[config_path]))
     except DeploymentError as e:
         logger.critical(f"Can't compute the deployment ID: {e}")
         sys.exit(1)

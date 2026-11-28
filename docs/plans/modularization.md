@@ -153,7 +153,7 @@ on the same deployment. Retraining the model gives a new deployment on the same 
 |---|---|---|
 | `strategies` (minus model-file params), `sizing_strategy`, `market_ids` (sorted) | ✓ | ✓ |
 | model files: bytes → `generate_model_id`, sorted | | ✓ |
-| `git rev-parse HEAD`, plus a hash of `git diff HEAD --binary` and the untracked files when the tree is dirty | | ✓ |
+| `git rev-parse HEAD`, plus a hash of `git diff HEAD --binary` (config-independent flags) and the untracked files when the tree is dirty; the task YAML itself is left out | | ✓ |
 | `name`, `loop_driver`, `market_provider`, `execution_handler`, `external_providers`, `extra_models` | | |
 
 - Canonical JSON (`sort_keys`) → sha256, 16 hex characters. Each payload carries `{"v": 1, "kind": ...}`, and the
@@ -172,7 +172,8 @@ top-level field. (3) Data inputs (`external_providers`, the vendor) are covered 
 through the committed `uv.lock`. (6) Sweep-runner runs have no IDs until R2 replaces it. (7) git is needed at
 runtime; a deploy without `.git` needs a baked-in commit (M7). (8) **Multi-strategy tasks:** the IDs keep the
 *set* of model files, not which strategy loads which, so swapping two strategies' model files keeps the same
-deployment ID. `deployment_ids` logs a warning when a task loads more than one model file.
+deployment ID. `deployment_ids` logs a warning when a task loads more than one distinct model file; strategies
+sharing one file count it once.
 
 ## M2 design: bars via `quant_data` (M2a + M2b)
 

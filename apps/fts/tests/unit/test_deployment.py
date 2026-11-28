@@ -2,6 +2,7 @@
 """M3: a strategy version is stable across restarts and changes only when
 the code, the model file or the strategy settings change."""
 
+import os
 import subprocess
 
 import pytest
@@ -125,7 +126,13 @@ def test_a_bad_class_path_raises_a_deployment_error(model):
 
 
 def _git(repo, *args):
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull},
+    )
 
 
 def test_git_code_version_sees_tracked_and_untracked_edits(tmp_path):
@@ -144,6 +151,27 @@ def test_git_code_version_sees_tracked_and_untracked_edits(tmp_path):
 
     (tmp_path / "b.py").write_text("y = 1\n")
     assert source.current().edits_sha != edited.edits_sha
+
+
+def test_editing_the_task_yaml_is_not_a_code_edit(tmp_path):
+    _git(tmp_path, "init", "-q")
+    task = tmp_path / "task.yaml"
+    task.write_text("start: 2024-01-01\n")
+    _git(tmp_path, "add", "task.yaml")
+    _git(tmp_path, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "c")
+    task.write_text("start: 2025-01-01\n")
+    (tmp_path / "other.yaml").write_text("x: 1\n")
+
+    version = GitCodeVersion(tmp_path, exclude=[task, tmp_path / "other.yaml"])
+    assert not version.current().dirty
+
+
+def test_strategies_sharing_one_model_file_have_one_model(model):
+    task = _task(model)
+    task = TaskConfig(
+        **{**task.model_dump(), "strategies": task.model_dump()["strategies"] * 2}
+    )
+    assert deployment_ids(task, FixedCode()).model_id is not None
 
 
 def test_the_ids_are_saved_and_loaded_with_the_run(model):

@@ -6,7 +6,8 @@ What a strategy version is (M3). The only module that computes the IDs
 - ``strategy_line_id`` = hash of the settings that decide the trades
   (strategies without their model files, sizing, instruments).
 - ``deployment_id`` = hash of the line, the model files' bytes and the code
-  (git commit, plus the uncommitted edits when the tree is dirty).
+  (git commit, plus the uncommitted edits when the tree is dirty; the task
+  YAML itself is not an edit).
 
 A retrained model is a new deployment on the same line. Run plumbing (task
 name, loop driver, data provider, execution handler) is in neither: a
@@ -19,7 +20,7 @@ import logging
 import os
 import subprocess
 from pathlib import Path
-from typing import Any, List, Optional, Protocol, Tuple
+from typing import Any, List, Optional, Protocol, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -79,31 +80,60 @@ def _git(repo_dir: Path, *args: str) -> bytes:
 
 
 class GitCodeVersion:
-    """The code version of the git checkout that holds ``repo_dir``."""
+    """The code version of the git checkout that holds ``repo_dir``.
 
-    def __init__(self, repo_dir: Optional[Path] = None) -> None:
+    ``exclude`` lists files left out of the edits (the task YAML: the part of
+    it that decides the trades is already in the strategy line, the rest is
+    run plumbing)."""
+
+    def __init__(
+        self, repo_dir: Optional[Path] = None, exclude: Sequence[Path] = ()
+    ) -> None:
         self.repo_dir = repo_dir or Path(__file__).resolve().parent
+        self.exclude = tuple(Path(p).resolve() for p in exclude)
 
     def current(self) -> CodeVersion:
         root = Path(
             _git(self.repo_dir, "rev-parse", "--show-toplevel").decode().strip()
         )
         commit = _git(root, "rev-parse", "HEAD").decode().strip()
+        excluded = [
+            p.relative_to(root.resolve()).as_posix()
+            for p in self.exclude
+            if p.is_relative_to(root.resolve())
+        ]
         edits = hashlib.sha256()
-        diff = _git(root, "diff", "HEAD", "--binary")
+        # Flags that keep the patch independent of the user's git config.
+        diff = _git(
+            root,
+            "diff",
+            "HEAD",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "--",
+            ".",
+            *(f":(exclude){p}" for p in excluded),
+        )
         edits.update(diff)
+        skip = {os.fsencode(p) for p in excluded}
         untracked = [
             p
             for p in _git(
                 root, "ls-files", "--others", "--exclude-standard", "-z"
             ).split(b"\0")
-            if p
+            if p and p not in skip
         ]
         for name in sorted(untracked):
             edits.update(b"\0" + name + b"\0")
             path = root / os.fsdecode(name)
-            if path.is_file():
-                edits.update(path.read_bytes())
+            try:
+                if path.is_file():
+                    edits.update(path.read_bytes())
+            except OSError as e:
+                raise DeploymentError(f"Can't read untracked file {path}: {e}") from e
         dirty = bool(diff) or bool(untracked)
         return CodeVersion(
             commit=commit, dirty=dirty, edits_sha=edits.hexdigest() if dirty else None
@@ -159,15 +189,15 @@ def deployment_ids(task: TaskConfig, code: CodeVersionSource) -> DeploymentIds:
     model_paths: List[str] = []
     line_cfg = {f: _split_models(raw[f], model_paths) for f in _LINE_FIELDS}
     line_cfg["market_ids"] = sorted(line_cfg["market_ids"])
-    if len(model_paths) > 1:
+    model_ids = tuple(sorted({_model_id(p) for p in model_paths}))
+    if len(model_ids) > 1:
         # Known limit: the IDs keep the set of models, not which strategy
         # loaded which, so swapping two model files keeps the same deployment.
         logger.warning(
             "This task loads %d model files. The deployment ID records the set of "
             "models but not which strategy uses each one.",
-            len(model_paths),
+            len(model_ids),
         )
-    model_ids = tuple(sorted(_model_id(p) for p in model_paths))
     version = code.current()
 
     line_id = _digest({"v": _RECIPE_VERSION, "kind": "line", "config": line_cfg})
