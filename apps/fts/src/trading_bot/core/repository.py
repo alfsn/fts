@@ -1,6 +1,7 @@
 # src/trading_bot/core/repository.py
 
 import logging
+import math
 from datetime import datetime
 from typing import Optional, Sequence
 
@@ -63,6 +64,12 @@ class ModelRepository(BaseRepository):
             )
             return existing
 
+        # JSON has no NaN: json.dumps writes a bare NaN token, which PostgreSQL
+        # rejects. An undefined score is stored as null and read back as NaN.
+        metrics = {
+            k: None if isinstance(v, float) and math.isnan(v) else v
+            for k, v in metrics.items()
+        }
         log_entry = ModelRegistryLog(
             model_id=model_id,
             run_id=run_id,
