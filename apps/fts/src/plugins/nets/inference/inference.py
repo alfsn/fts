@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Sequence, Union
+from typing import ClassVar, Dict, Sequence, Tuple, Union
 
 import numpy as np
 import onnxruntime as ort
@@ -15,6 +15,10 @@ class ONNXPredictor:
     Accepts arbitrary input shapes and types, delegating preparation to the caller.
     Automatically reshapes 2D raw feature matrices based on the model's metadata.
     """
+
+    # The params that name a model file: the deployment ID hashes the file's
+    # bytes and leaves the path out of the strategy line (trading_bot.deployment).
+    model_file_params: ClassVar[Tuple[str, ...]] = ("model_path",)
 
     def __init__(self, model_path: str) -> None:
         self.model_path = model_path

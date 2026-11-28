@@ -255,6 +255,12 @@ class BacktestRunCatalogItem(BaseModel):
         "all", description="Market identifier or multi-market scope."
     )
     model_id: Optional[str] = Field(None, description="Linked model ID.")
+    strategy_line_id: Optional[str] = Field(
+        None, description="Strategy line (M3): same settings across retrains."
+    )
+    deployment_id: Optional[str] = Field(
+        None, description="Deployment (M3): code + model + settings."
+    )
     hyperparameters: Dict = Field(
         default_factory=dict, description="Linked model hyperparameters."
     )

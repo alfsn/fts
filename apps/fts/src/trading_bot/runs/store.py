@@ -28,18 +28,6 @@ from .tables import (
 )
 
 
-def _header(run: RunLog) -> RunHeader:
-    return RunHeader(
-        run_id=run.run_id,
-        kind=run.kind,
-        strategy_name=run.strategy_name,
-        instrument_id=run.instrument_id,
-        initial_cash=run.initial_cash,
-        start_time=run.start_time,
-        end_time=run.end_time,
-    )
-
-
 def load_record(
     session: Session, run_id: str, predictions: bool = True
 ) -> Optional[RunRecord]:
@@ -72,45 +60,11 @@ def load_record(
         else []
     )
     return RunRecord(
-        header=_header(run),
-        segments=[
-            Segment(model_id=s.model_id, start_time=s.start_time, end_time=s.end_time)
-            for s in segments
-        ],
-        equity=[
-            EquityPoint(
-                timestamp=e.timestamp,
-                cash=e.cash,
-                position=e.position,
-                close=e.close,
-                equity=e.equity,
-            )
-            for e in equity
-        ],
-        fills=[
-            Fill(
-                order_id=t.order_id,
-                instrument_id=t.instrument_id,
-                side=t.side,
-                outcome=t.outcome,
-                quantity=t.quantity,
-                fill_price=t.fill_price,
-                fill_timestamp=t.fill_timestamp,
-            )
-            for t in fills
-        ],
-        predictions=[
-            Prediction(
-                timestamp=p.timestamp,
-                instrument_id=p.instrument_id,
-                strategy_name=p.strategy_name,
-                prediction_output=p.prediction_output,
-                predicted_signal=p.predicted_signal,
-                confidence=p.confidence,
-                actual_future_return=p.actual_future_return,
-            )
-            for p in preds
-        ],
+        header=RunHeader.model_validate(run),
+        segments=[Segment.model_validate(s) for s in segments],
+        equity=[EquityPoint.model_validate(e) for e in equity],
+        fills=[Fill.model_validate(t) for t in fills],
+        predictions=[Prediction.model_validate(p) for p in preds],
     )
 
 
@@ -128,15 +82,20 @@ class RunStore:
         self.session_factory = session_factory
 
     def list(
-        self, kind: RunKind = "backtest", instrument_id: Optional[str] = None
+        self,
+        kind: RunKind = "backtest",
+        instrument_id: Optional[str] = None,
+        strategy_line_id: Optional[str] = None,
     ) -> List[RunHeader]:
         """Run cards, newest first."""
         stmt = select(RunLog).where(RunLog.kind == kind)
         if instrument_id:
             stmt = stmt.where(RunLog.instrument_id == instrument_id)
+        if strategy_line_id:
+            stmt = stmt.where(RunLog.strategy_line_id == strategy_line_id)
         with self.session_factory() as session:
             runs = session.scalars(stmt.order_by(RunLog.created_at.desc())).all()
-            return [_header(r) for r in runs]
+            return [RunHeader.model_validate(r) for r in runs]
 
     def markets(self, kind: RunKind = "backtest") -> List[RunMarket]:
         """Every (run, instrument, strategy) with predictions, newest run
