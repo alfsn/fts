@@ -75,14 +75,21 @@ def ic_se_newey_west(pred, target, horizon: int) -> Tuple[float, Optional[int]]:
     return float(fit.se[1]), lags
 
 
-def rank_ic_decay(pred, target, lags: int) -> Dict[int, float]:
+def rank_ic_decay(
+    pred, target, lags: int, min_obs: int = MIN_PAIRS
+) -> Dict[int, float]:
     """Rank IC of prediction i against target i + k for k = 0..lags. The
-    shift is by position, before NaN pairs are dropped."""
+    shift is by position, before NaN pairs are dropped. Each lag is NaN when
+    fewer than ``min_obs`` pairs are left after the shift and the drop."""
     p = np.asarray(pred, dtype=float).ravel()
     t = np.asarray(target, dtype=float).ravel()
     if len(p) != len(t):
         raise ValueError(f"{len(p)} predictions for {len(t)} targets.")
-    return {k: rank_ic(p[: len(p) - k], t[k:]) for k in range(lags + 1)}
+    decay = {}
+    for k in range(lags + 1):
+        pk, tk = drop_unpaired(p[: max(len(p) - k, 0)], t[k:])
+        decay[k] = rank_ic(pk, tk) if len(pk) >= min_obs else float("nan")
+    return decay
 
 
 def hit_rate(pred, target) -> Tuple[float, int]:

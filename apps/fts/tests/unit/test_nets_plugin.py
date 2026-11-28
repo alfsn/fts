@@ -782,3 +782,13 @@ def test_trained_model_reports_its_ic_to_the_registry():
 
     assert metrics["val_ic_n"] >= 30
     assert np.isfinite(metrics["val_ic"]) and np.isfinite(metrics["val_ic_se"])
+
+
+def test_registry_val_loss_is_nan_without_a_validation_set():
+    """The trainers' fallback ({"loss": 999.0}, or the last training loss)
+    is not a validation score."""
+    from nets.training.evaluator import registry_metrics
+
+    metrics = registry_metrics({"loss": 999.0})
+
+    assert np.isnan(metrics["val_loss"]) and metrics["val_ic_n"] == 0

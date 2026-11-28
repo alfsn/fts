@@ -182,7 +182,6 @@ def run_hparam_search(
         # Retrieve validation metrics
         val_loss = getattr(trainer, "best_val_loss", 999.0)
         metrics = registry_metrics(getattr(trainer, "best_val_metrics", None))
-        metrics["val_loss"] = val_loss
 
         # Log details to SQLite Model Registry inside a context-managed session per trial
         with create_db_session(settings.DATABASE_URL) as trial_db:
@@ -236,15 +235,20 @@ def get_scored_models(
     weight_val_loss: float = 0.2,
 ) -> "pd.DataFrame":
     """
-    Fetches all registered models, filters them by logical signature, parses metrics,
-    scales them, and returns a DataFrame ranked by a balanced composite performance score.
+    Registered models matching the signature, ranked by a composite score
+    (higher is better) of min-max scaled IC, hit rate and validation loss.
+
+    A model is scored only when its ``val_loss`` and ``val_ic`` are defined.
+    Its hit rate counts when defined; when not, the score uses the other two
+    with their weights rescaled. Unscored models are listed after the ranked
+    ones with ``composite_score`` NaN and an ``unscored_reason``.
     """
     import json
 
+    import numpy as np
     import pandas as pd
     from trading_bot.core.models import ModelRegistryLog
 
-    # ponytail: direct SQL read using SQLAlchemy query statement keeps this utility lightweight and YAGNI-compliant
     query = db_session.query(ModelRegistryLog)
     if model_type:
         query = query.filter(ModelRegistryLog.model_type == model_type)
@@ -259,56 +263,63 @@ def get_scored_models(
     if df_models.empty:
         return df_models
 
-    def extract_metric(metrics_raw, key, default=0.0):
-        if not metrics_raw:
-            return default
-        try:
-            metrics_dict = (
-                json.loads(metrics_raw) if isinstance(metrics_raw, str) else metrics_raw
-            )
-            return metrics_dict.get(key, default)
-        except Exception:
-            return default
+    def stored(metrics_raw) -> dict:
+        if isinstance(metrics_raw, str):
+            return json.loads(metrics_raw)
+        return metrics_raw or {}
 
-    df_models["val_loss"] = df_models["metrics"].apply(
-        lambda m: extract_metric(m, "val_loss", 999.0)
-    )
-    df_models["ic"] = df_models["metrics"].apply(
-        lambda m: extract_metric(m, "val_ic", float("nan"))
-    )
-    df_models["directional_accuracy"] = df_models["metrics"].apply(
-        lambda m: extract_metric(m, "val_hit_rate", float("nan"))
-    )
+    metrics = df_models["metrics"].apply(stored)
 
-    # Normalize metrics for balanced composite score calculation
-    vl_min, vl_max = df_models["val_loss"].min(), df_models["val_loss"].max()
-    df_models["norm_val_loss"] = (
-        (df_models["val_loss"] - vl_min) / (vl_max - vl_min) if vl_max > vl_min else 0.0
-    )
+    def metric(key):
+        # null in the registry is an undefined score: NaN, never a default.
+        return metrics.apply(lambda m: m.get(key)).astype(float)
 
-    ic_min, ic_max = df_models["ic"].min(), df_models["ic"].max()
-    df_models["norm_ic"] = (
-        (df_models["ic"] - ic_min) / (ic_max - ic_min) if ic_max > ic_min else 0.5
-    )
+    df_models["val_loss"] = metric("val_loss")
+    df_models["ic"] = metric("val_ic")
+    df_models["directional_accuracy"] = metric("val_hit_rate")
+    df_models["unscored_reason"] = metrics.apply(_unscored_reason)
 
-    da_min, da_max = (
-        df_models["directional_accuracy"].min(),
-        df_models["directional_accuracy"].max(),
-    )
-    df_models["norm_da"] = (
-        (df_models["directional_accuracy"] - da_min) / (da_max - da_min)
-        if da_max > da_min
-        else 0.5
-    )
+    scored = df_models["unscored_reason"].isna()
+    if not scored.all():
+        logger.info(
+            f"{scored.sum()} models ranked, {(~scored).sum()} unscored "
+            "(see unscored_reason)."
+        )
 
-    # Calculate a balanced composite score (higher is better) using parameters
+    def scaled(col: str) -> "pd.Series":
+        """Min-max over the scored models; 0.5 when they all tie."""
+        values = df_models.loc[scored, col]
+        lo, hi = values.min(), values.max()
+        if not hi > lo:
+            return pd.Series(np.where(values.notna(), 0.5, np.nan), index=values.index)
+        return (values - lo) / (hi - lo)
+
+    norm_ic = scaled("ic")
+    norm_da = scaled("directional_accuracy")
+    norm_vl = scaled("val_loss")
+    weighted_da = (weight_da * norm_da).fillna(0.0)
+    da_weight = np.where(norm_da.notna(), weight_da, 0.0)
     df_models["composite_score"] = (
-        weight_ic * df_models["norm_ic"]
-        + weight_da * df_models["norm_da"]
-        + weight_val_loss * (1.0 - df_models["norm_val_loss"])
+        weight_ic * norm_ic + weighted_da + weight_val_loss * (1.0 - norm_vl)
+    ) / (weight_ic + weight_val_loss + da_weight)
+
+    return df_models.sort_values(
+        by="composite_score", ascending=False, na_position="last"
     )
 
-    return df_models.sort_values(by="composite_score", ascending=False)
+
+def _unscored_reason(metrics: dict):
+    """Why a registry row can't be ranked, or None when it can."""
+    if not metrics.get("val_ic_n"):
+        return "no validation set"
+    n, min_obs = metrics["val_ic_n"], metrics.get("val_min_obs")
+    if min_obs is not None and n < min_obs:
+        return f"{n} validation pairs, needs {min_obs}"
+    if metrics.get("val_loss") is None:
+        return "no validation loss"
+    if metrics.get("val_ic") is None:
+        return "IC undefined (constant predictions or targets)"
+    return None
 
 
 if __name__ == "__main__":

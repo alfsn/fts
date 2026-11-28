@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
-from quant_core.analytics import hit_rate, ic_se_newey_west, rank_ic
+from quant_core.analytics import hit_rate, ic_se_newey_west, rank_ic, rank_ic_decay
 from quant_core.metrics import compute_fold_ic_summary, compute_forecast_metrics
 from scipy.stats import spearmanr
 
@@ -80,3 +80,20 @@ def test_fold_summary_uses_ddof_1_and_leaves_out_nan_folds():
 
     one = compute_fold_ic_summary([0.05])
     assert one.mean == 0.05 and np.isnan(one.std) and np.isnan(one.se)
+
+
+def test_ic_decay_past_the_series_length_is_nan_not_an_error():
+    decay = rank_ic_decay([0.1, 0.2, 0.3], [0.01, 0.02, 0.03], lags=5)
+
+    assert decay[0] == pytest.approx(1.0)
+    assert all(np.isnan(decay[k]) for k in range(1, 6))
+
+
+def test_ic_decay_lags_below_min_obs_are_nan():
+    """R1-D3: a lag scored on fewer than min_obs shifted pairs is NaN."""
+    pred, target = _fixture()
+
+    m = compute_forecast_metrics(pred[:32], target[:32], horizon=1, min_obs=30)
+
+    assert all(np.isfinite(m.ic_decay[k]) for k in (0, 1, 2))
+    assert all(np.isnan(m.ic_decay[k]) for k in (3, 4, 5))

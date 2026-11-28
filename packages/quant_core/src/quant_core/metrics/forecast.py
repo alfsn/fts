@@ -27,7 +27,9 @@ def compute_forecast_metrics(
     decay_lags: int = 5,
 ) -> ForecastMetrics:
     """Score predictions against realised targets (time order). Below
-    ``min_obs`` pairs every score is NaN."""
+    ``min_obs`` pairs every score is NaN; so is the hit rate below ``min_obs``
+    pairs with a direction on both sides, and each decay lag below ``min_obs``
+    shifted pairs."""
     p, t = drop_unpaired(pred, target)
     n = len(p)
     rate, hit_n = hit_rate(p, t)
@@ -43,7 +45,7 @@ def compute_forecast_metrics(
         rank_ic_se=se,
         hac_lags=lags,
         hit_rate=rate if hit_n >= min_obs else float("nan"),
-        ic_decay=rank_ic_decay(pred, target, decay_lags),
+        ic_decay=rank_ic_decay(pred, target, decay_lags, min_obs),
     )
 
 

@@ -106,7 +106,9 @@ class MetricsCalculator:
             selector = compute_forecast_metrics(
                 signal_values, targets_flat[: len(signal_values)], horizon=horizon
             )
+            metrics["selector"] = selector
             metrics["selector_accuracy"] = selector.hit_rate
+            metrics["selector_hit_n"] = selector.hit_n
             metrics["selector_signal_counts"] = {
                 "up": sum(1 for s in selected_signals if s == PredictionSignal.UP),
                 "flat": sum(1 for s in selected_signals if s == PredictionSignal.FLAT),
@@ -116,16 +118,32 @@ class MetricsCalculator:
         return metrics
 
 
+def selector_summary(metrics: Dict[str, Any]) -> str:
+    """The selector's hit rate with the signals it was scored on. NaN means
+    too few signals to judge; a rate near 0.5 on many signals means no skill;
+    on few signals, anything within about 1/sqrt(n) of 0.5 is noise."""
+    s: ForecastMetrics = metrics["selector"]
+    return (
+        f"Selector Accuracy = {s.hit_rate:.4f} on {s.hit_n} directional "
+        f"signals (NaN below {s.min_obs})"
+    )
+
+
 def registry_metrics(metrics: Optional[Dict[str, Any]]) -> Dict[str, float]:
     """The validation scores the model registry stores (R1-D7), from a
-    trainer's ``best_val_metrics``. NaN when there was no validation set."""
+    trainer's ``best_val_metrics``. NaN when there was no validation set:
+    the trainers' fallback loss (999.0, or the last training loss) is not a
+    validation score."""
     metrics = metrics or {}
-    forecast = metrics.get("forecast") or ForecastMetrics()
+    forecast = metrics.get("forecast")
+    val_loss = metrics["loss"] if forecast is not None else float("nan")
+    forecast = forecast or ForecastMetrics()
     return {
-        "val_loss": metrics.get("loss", float("nan")),
+        "val_loss": val_loss,
         "val_ic": forecast.rank_ic,
         "val_ic_se": forecast.rank_ic_se,
         "val_ic_n": forecast.n_obs,
+        "val_min_obs": forecast.min_obs,
         "val_hit_rate": forecast.hit_rate,
     }
 
@@ -207,6 +225,9 @@ class ValidationEvaluator:
         if "selector_accuracy" in metrics:
             writer.add_scalar(
                 "Metrics/val_selector_accuracy", metrics["selector_accuracy"], epoch
+            )
+            writer.add_scalar(
+                "Metrics/val_selector_hit_n", metrics["selector_hit_n"], epoch
             )
         if "selector_signal_counts" in metrics:
             for sig, count in metrics["selector_signal_counts"].items():

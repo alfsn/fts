@@ -22,7 +22,7 @@ from ..models import (
 )
 from ..output_selectors import BaseOutputSelector
 from .abc import BaseONNXModelTrainer, BasePyTorchTrainer, extract_validation_bars
-from .evaluator import MetricsCalculator
+from .evaluator import MetricsCalculator, selector_summary
 
 logger = logging.getLogger(__name__)
 
@@ -116,9 +116,7 @@ class LinearRegressionTrainer(BaseONNXModelTrainer):
                 f"IC = {metrics['ic']:.4f} ± {metrics['ic_se']:.4f}, Dir Acc = {metrics['directional_accuracy']:.4f}"
             )
             if "selector_accuracy" in metrics:
-                logger.info(
-                    f"LinearRegression Validation Selector Accuracy = {metrics['selector_accuracy']:.4f}"
-                )
+                logger.info(f"LinearRegression Validation {selector_summary(metrics)}")
             self.best_val_loss = metrics["loss"]
             self.best_val_metrics = metrics
         else:
@@ -231,9 +229,7 @@ class XGBoostTrainer(BaseONNXModelTrainer):
                 f"Loss = {metrics['loss']:.6f}, IC = {metrics['ic']:.4f} ± {metrics['ic_se']:.4f}, Dir Acc = {metrics['directional_accuracy']:.4f}"
             )
             if "selector_accuracy" in metrics:
-                logger.info(
-                    f"XGBoost Validation Selector Accuracy = {metrics['selector_accuracy']:.4f}"
-                )
+                logger.info(f"XGBoost Validation {selector_summary(metrics)}")
             self.best_val_loss = metrics["loss"]
             self.best_val_metrics = metrics
         else:
