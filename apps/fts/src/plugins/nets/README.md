@@ -87,6 +87,15 @@ If `tensorboard_log_dir` is configured in `NNTrainingConfig`, the training loop 
     uv run tensorboard --logdir=runs/
     ```
 
+#### Reading the selector accuracy
+With an `output_selector`, validation also scores the selector's signals (UP = +1, DOWN = −1, FLAT left out). The accuracy appears in the training log (`Val Selector Accuracy = 0.5800 on 40 directional signals (NaN below 30)`), in TensorBoard as `Metrics/val_selector_accuracy` beside `Metrics/val_selector_hit_n` (per epoch, torch trainers), and in the TensorBoard HPARAMS tab as `hparam/val_selector_accuracy` and `hparam/val_selector_hit_n`. Always read the accuracy with its count `n`, the signals with a non-zero target:
+
+| Accuracy | `n` | Meaning |
+|---|---|---|
+| NaN | below 30 | Too few signals: the selector barely trades, so it can't be judged |
+| near 0.5 | large | No skill: it trades often and is right about as often as a coin |
+| within about `1/sqrt(n)` of 0.5 (±0.16 at 40, ±0.10 at 100) | any | Can't tell yet: indistinguishable from a coin |
+
 ---
 
 ## 6. Usage & Configuration
@@ -181,7 +190,14 @@ Standard cross-validation and splits leak information when label windows overlap
 
 ### 4. Metrics & Evaluation
 - **`TimeSeriesDataset`**: An idiomatic PyTorch dataset that converts inputs and targets to float32 tensors and transposes inputs to `[batch, features, sequence_length]`.
-- **`MetricsCalculator`**: A decoupled, model-agnostic class that calculates validation loss, Information Coefficient (IC) via Pearson correlation, Directional Accuracy (sign agreement), and IC Decay (correlation at lags 0 to 5) on raw predictions and targets.
+- **`MetricsCalculator`**: A model-agnostic class that calculates the validation losses on raw predictions and targets, and takes the forecast scores from `quant_core.metrics.compute_forecast_metrics` (a `ForecastMetrics` under `metrics["forecast"]`): the rank IC (Spearman) with its Newey-West standard error, the directional hit rate (zero signs left out) and the rank IC decay at lags 0 to 5. Every score is NaN below 30 pairs (`n_obs`) or when undefined (e.g. constant predictions), never 0.0. The hit rate also needs 30 pairs where neither the prediction nor the target is zero (`hit_n`); zero targets are common, so the hit rate can be NaN while the IC is defined. Each decay lag `k` is scored on the `n_obs - k` shifted pairs and is NaN when fewer than 30 are left. `registry_metrics` turns a trainer's `best_val_metrics` into the registry's `val_loss`, `val_ic`, `val_ic_se`, `val_ic_n`, `val_min_obs` and `val_hit_rate`; without a validation set they are all NaN. An undefined score is stored as JSON `null`.
+- **`get_scored_models`** (`training/hparam_search.py`, used by notebook 02): ranks the registered models by a composite of min-max scaled IC, hit rate and validation loss (weights 0.4 / 0.4 / 0.2). A model is ranked only when its `val_loss` and `val_ic` are defined; when its hit rate is undefined, the other two weights are rescaled. The rest are listed last with `composite_score` NaN and an `unscored_reason`:
+
+  | `unscored_reason` | Cause | What to do |
+  |---|---|---|
+  | `no validation set` | `validation_split` is 0, or too few bars were left for one | Set a validation split, or train on more history |
+  | `12 validation pairs, needs 30` | The validation window is too short to score | Train on more history (validation is ~20% of the bars after lookback, horizon and embargo) |
+  | `IC undefined (constant predictions or targets)` | Enough pairs, but the model predicts one value (a dead network) | Fix the model: more data won't help |
 - **`ValidationEvaluator`**: Coordinates the PyTorch validation loop and forwards prediction/target tensors to `MetricsCalculator`.
 
 ---

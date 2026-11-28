@@ -308,3 +308,43 @@ def test_dataset_hash_is_the_same_for_naive_and_aware_utc_bars():
     assert calculate_dataset_hash([bar(naive)]) == calculate_dataset_hash(
         [bar(naive.replace(tzinfo=timezone.utc))]
     )
+
+
+def test_scored_models_rank_defined_scores_and_explain_the_rest(test_db):
+    """NaN scores are stored as JSON null (PostgreSQL rejects a bare NaN);
+    an undefined hit rate doesn't sink a model; unscored models say why."""
+    from nets.training.hparam_search import get_scored_models
+
+    nan = float("nan")
+    rows = {
+        "best": dict(val_loss=0.1, val_ic=0.08, val_ic_n=100, val_hit_rate=nan),
+        "worse": dict(val_loss=0.2, val_ic=0.01, val_ic_n=100, val_hit_rate=0.55),
+        "short": dict(val_loss=0.1, val_ic=nan, val_ic_n=12, val_hit_rate=nan),
+        "dead": dict(val_loss=0.1, val_ic=nan, val_ic_n=100, val_hit_rate=nan),
+        "no_val": dict(val_loss=nan, val_ic=nan, val_ic_n=0, val_hit_rate=nan),
+    }
+    repo = ModelRepository(test_db)
+    for model_id, scores in rows.items():
+        repo.register_model(
+            model_id=model_id,
+            model_type="lstm",
+            instrument_id="BTC_USD",
+            interval="1h",
+            horizon=1,
+            onnx_path=f"{model_id}.onnx",
+            hyperparameters={},
+            metrics={**scores, "val_ic_se": nan, "val_min_obs": 30},
+        )
+    test_db.commit()
+
+    stored = test_db.query(ModelRegistryLog).filter_by(model_id="best").one()
+    assert stored.metrics["val_hit_rate"] is None
+
+    df = get_scored_models(test_db).set_index("model_id")
+
+    assert list(df.index[:2]) == ["best", "worse"]
+    assert df.loc["best", "composite_score"] > df.loc["worse", "composite_score"]
+    assert df.loc["short", "unscored_reason"] == "12 validation pairs, needs 30"
+    assert df.loc["dead", "unscored_reason"].startswith("IC undefined")
+    assert df.loc["no_val", "unscored_reason"] == "no validation set"
+    assert df.loc[["short", "dead", "no_val"], "composite_score"].isna().all()
