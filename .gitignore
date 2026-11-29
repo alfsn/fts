@@ -246,3 +246,6 @@ __marimo__/
 apps/fts/runs/*
 apps/fts/models/**/*.onnx
 .diffs/
+
+# Git worktrees
+/worktrees/
