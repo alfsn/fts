@@ -70,8 +70,7 @@ def analyze(broker, file_path, db_url):
     try:
         portfolio = _connector(broker, file_path).get_portfolio()
     except Exception as e:
-        console.print(f"[bold red]Error fetching portfolio:[/bold red] {e}")
-        return
+        raise click.ClickException(f"Error fetching portfolio: {e}") from e
 
     closes, actions = review.prepare_history(portfolio, db_url)
     console.print(history_table(review.history_rows(portfolio, closes)))

@@ -162,6 +162,51 @@ def test_portfolio_accounting_long_flip():
     assert portfolio._positions["BTC-USD"].cost_basis == 120.0
 
 
+def test_portfolio_accounting_long_flip_to_larger_short():
+    """Flipping +10 -> -15 (abs(new) > abs(old)) must take the flip branch,
+    not the is_adding branch: cost_basis becomes the flip price and fees split cleanly.
+    """
+    portfolio = Portfolio(initial_balance=1000.0, quote_currency="USD")
+
+    # 1. Buy 10 shares at $100 with $10 fee
+    buy_order = OrderRequest(
+        instrument_id="BTC-USD", side=OrderSide.BUY, quantity=10.0, price=100.0
+    )
+    portfolio.add_open_order("order-1", buy_order)
+    portfolio.update_order_status(
+        ExecutionResult(
+            order_id="order-1",
+            status=OrderStatus.FILLED,
+            filled_quantity=10.0,
+            avg_price=100.0,
+            fees=10.0,
+            timestamp=MagicMock(),
+        )
+    )
+
+    # 2. Sell 25 shares at $120 with $25 fee -> flips to -15 at cost_basis $120
+    flip_order = OrderRequest(
+        instrument_id="BTC-USD", side=OrderSide.SELL, quantity=25.0, price=120.0
+    )
+    portfolio.add_open_order("order-2", flip_order)
+    portfolio.update_order_status(
+        ExecutionResult(
+            order_id="order-2",
+            status=OrderStatus.FILLED,
+            filled_quantity=25.0,
+            avg_price=120.0,
+            fees=25.0,
+            timestamp=MagicMock(),
+        )
+    )
+
+    assert portfolio._cash_balance == pytest.approx(2965.0)
+    assert portfolio._positions["BTC-USD"].quantity == pytest.approx(-15.0)
+    assert portfolio._positions["BTC-USD"].cost_basis == pytest.approx(120.0)
+    # 15 of 25 shares belong to the new short lot -> $15 / 15 = $1/unit opening fee
+    assert portfolio._open_fee_per_unit["BTC-USD"] == pytest.approx(1.0)
+
+
 def test_real_time_polling_loop_drift_correction():
     """
     Verifies that the RealTimePollingLoop timing timing corrects for clock drift.

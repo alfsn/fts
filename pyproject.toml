@@ -58,6 +58,7 @@ forbidden_modules = [
     "nets",
     "argentina",
     "portfolio_analyser",
+    "workbench",
 ]
 
 [[tool.importlinter.contracts]]
@@ -88,6 +89,7 @@ source_modules = [
     "trading_bot.config",
     "trading_bot.core",
     "trading_bot.data_ingestion",
+    "trading_bot.deployment",
     "trading_bot.execution",
     "trading_bot.modeling",
     "trading_bot.monitoring",

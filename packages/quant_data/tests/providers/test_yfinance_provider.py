@@ -210,3 +210,14 @@ def test_declares_a_conservative_rate_limit():
     assert limit is not None
     assert limit.min_interval_s >= 1.0 and limit.max_retries >= 1
     assert YFinanceMarketDataProvider().source_name == "YFinanceMarketDataProvider"
+
+
+def test_none_splits_or_dividends_return_empty_actions(monkeypatch):
+    monkeypatch.setattr(
+        yfinance_provider,
+        "yf",
+        FakeYF(splits=None, dividends=None),
+    )
+    provider = YFinanceMarketDataProvider()
+    assert provider.get_corporate_actions("AAPL") == []
+    assert provider.get_bars(_request("1d"))[0].close == pytest.approx(121.0)

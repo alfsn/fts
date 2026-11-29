@@ -143,7 +143,7 @@ class BasePyTorchTrainer(BaseONNXModelTrainer):
                 horizon=self.training_config.horizon,
             )
 
-        self._train_model_loop(
+        trained = self._train_model_loop(
             model=model,
             X_train=X_train,
             y_train=y_train,
@@ -152,6 +152,8 @@ class BasePyTorchTrainer(BaseONNXModelTrainer):
             dummy_input=dummy_input,
             val_bars=val_bars,
         )
+        if not trained:
+            return None
         return self._export_to_onnx(model)
 
     def _prepare_data(self, historical_bars: Sequence[BarData]) -> Union[
@@ -183,10 +185,10 @@ class BasePyTorchTrainer(BaseONNXModelTrainer):
         y_val: np.ndarray,
         dummy_input: torch.Tensor,
         val_bars: Optional[Sequence[Sequence[BarData]]] = None,
-    ) -> None:
+    ) -> bool:
         if len(X_train) == 0:
             logger.error("No training data available after split.")
-            return
+            return False
 
         train_dataset = TimeSeriesDataset(X_train, y_train)
         dataloader = DataLoader(
@@ -243,9 +245,10 @@ class BasePyTorchTrainer(BaseONNXModelTrainer):
                 logger.warning(f"Could not log model graph to TensorBoard: {e}")
 
         import copy
+        import math
 
         best_val_loss = float("inf")
-        best_model_state = copy.deepcopy(model.state_dict())
+        best_model_state = None
         best_val_metrics_dct = None
         epochs_since_improvement = 0
 
@@ -325,21 +328,34 @@ class BasePyTorchTrainer(BaseONNXModelTrainer):
                 )
 
         # Restore best model state (checkpointing)
-        if val_loader is not None and best_model_state is not None:
+        if val_loader is not None:
+            if best_model_state is None or best_val_metrics_dct is None:
+                logger.error(
+                    "Training produced no finite validation checkpoint; refusing to export untrained weights."
+                )
+                if writer:
+                    writer.close()
+                return False
             logger.info(
                 f"Restoring best model state with validation loss: {best_val_loss:.6f}"
             )
             model.load_state_dict(best_model_state)
             self.best_val_loss = best_val_loss
-            self.best_val_metrics = (
-                best_val_metrics_dct if best_val_metrics_dct is not None else {}
-            )
+            self.best_val_metrics = best_val_metrics_dct
         else:
+            if self.training_config.epochs <= 0 or not math.isfinite(epoch_loss):
+                logger.error(
+                    "Training produced no finite training loss; refusing to export untrained weights."
+                )
+                if writer:
+                    writer.close()
+                return False
             self.best_val_loss = epoch_loss
             self.best_val_metrics = {"loss": epoch_loss}
 
         if writer:
             writer.close()
+        return True
 
     def _export_to_onnx(self, model: nn.Module) -> bytes:
         model.eval()

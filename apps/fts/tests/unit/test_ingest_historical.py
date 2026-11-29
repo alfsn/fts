@@ -155,7 +155,7 @@ def test_ingest_historical_ccxt(
     mock_repo_cls.assert_called_once_with(mock_db)
     mock_provider.get_market_details.assert_called_once_with("BTC/USDT")
     mock_repo.ensure_market.assert_called_once()
-    pass  # mock_provider.get_bars.assert_called_once()
+    mock_provider.get_bars.assert_called_once()
     mock_repo.save_bars.assert_called_once_with(
         "BTC/USDT", mock_bars, source=mock_provider.source_name
     )

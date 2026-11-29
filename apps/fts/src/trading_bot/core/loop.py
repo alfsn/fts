@@ -161,7 +161,11 @@ class HistoricalReplayLoop(BaseEventLoop):
             if db is not None and hasattr(pred_logger, "db"):
                 pred_logger.db = db
 
-        # Playback each historical tick sequentially, preventing live execution/ingestion queries
+        # Playback each historical tick sequentially, preventing live execution/ingestion queries.
+        # Historical replay fails loud on tick/strategy errors so BacktestEngine cleans up crashed runs.
+        prev_raise_on_error = getattr(pipeline, "raise_on_error", None)
+        if isinstance(pipeline, TradingPipeline):
+            pipeline.raise_on_error = True
         tick_count = 0
         try:
             for tick_data in reader.read_data():
@@ -177,6 +181,12 @@ class HistoricalReplayLoop(BaseEventLoop):
                 f"Error during playback at tick {tick_count + 1}: {e}", exc_info=True
             )
             raise e
+        finally:
+            if (
+                isinstance(pipeline, TradingPipeline)
+                and prev_raise_on_error is not None
+            ):
+                pipeline.raise_on_error = prev_raise_on_error
 
         # Commit all logged signals/predictions in a single batch at the end of the replay simulation
         if db is not None:
