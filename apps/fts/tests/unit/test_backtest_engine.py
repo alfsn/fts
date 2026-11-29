@@ -561,7 +561,9 @@ def test_a_missing_fill_row_fails_the_run(sql_db_session):
 
 def test_a_run_that_never_prices_or_trades_returns_an_empty_result(sql_db_session):
     """No ticks: no equity, no fills. The check passes (flat, cash untouched)
-    instead of crashing on a missing first timestamp."""
+    instead of crashing on a missing first timestamp, and undefined metrics are NaN."""
+    import math
+
     pipeline = _pipeline(Portfolio(initial_balance=10000.0), "BTC/USDT")
     engine = BacktestEngine(
         pipeline=pipeline,
@@ -572,6 +574,9 @@ def test_a_run_that_never_prices_or_trades_returns_an_empty_result(sql_db_sessio
     result = engine.run(run_id="empty")
     assert result.equity_curve == []
     assert result.record.fills == []
+    assert math.isnan(result.sharpe_ratio)
+    assert math.isnan(result.total_return_pct)
+    assert math.isnan(result.max_drawdown_pct)
 
 
 def test_a_run_id_is_never_reused_without_clearing(sql_db_session):
@@ -704,3 +709,82 @@ def test_two_runs_can_reuse_an_order_id():
         db.commit()
         assert db.scalar(select(func.count()).select_from(TradeLog)) == 1
         assert db.scalar(select(func.count()).select_from(OrderLog)) == 1
+
+
+@pytest.mark.parametrize(
+    "exc_cls,msg",
+    [
+        (RuntimeError, "strategy bug"),
+        (
+            __import__(
+                "trading_bot.modeling", fromlist=["LookaheadViolationError"]
+            ).LookaheadViolationError,
+            "Lookahead Guardrail Violation",
+        ),
+    ],
+)
+def test_real_pipeline_strategy_crash_and_lookahead_abort_and_delete_run(
+    sql_db_session, exc_cls, msg
+):
+    """With a real TradingPipeline + StrategyEngine (not mocked), both strategy bugs
+    and lookahead guardrail violations must abort the backtest and delete all rows."""
+    from trading_bot.execution.engine import ExecutionEngine
+    from trading_bot.risk_management.manager import RiskManager
+    from trading_bot.risk_management.sizing.fixed_amount import FixedAmountSizer
+    from trading_bot.strategy.abc import BaseStrategy
+    from trading_bot.strategy.engine import StrategyEngine
+
+    class CrashingStrategy(BaseStrategy):
+        @property
+        def name(self) -> str:
+            return "crashing_strat"
+
+        def evaluate(self, data):
+            raise exc_cls(msg)
+
+    instrument_id = "BTC/USDT"
+    t0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    ticks = [create_mock_tick(t0, instrument_id, 50000.0)]
+
+    portfolio = Portfolio(initial_balance=10000.0)
+    venue = build_venue(
+        SimVenueSpec(
+            kind="simulated",
+            delay_bars=1,
+            slippage=FlatPriceSlip(fraction=0.0),
+            commission=FractionOfValueCommission(fraction=0.0),
+        )
+    )
+    exec_engine = ExecutionEngine(
+        execution_handler=venue,
+        portfolio=portfolio,
+        recorder=SqlRunRecorder(run_id="real_crash", kind="backtest"),
+    )
+    risk = RiskManager(
+        portfolio=portfolio,
+        sizer=FixedAmountSizer(default_amount_quote=1000.0),
+        venue=venue,
+    )
+    pipeline = TradingPipeline(
+        ingestion=MagicMock(),
+        strategy=StrategyEngine(strategies=[CrashingStrategy()]),
+        risk=risk,
+        execution=exec_engine,
+        portfolio=portfolio,
+    )
+    engine = BacktestEngine(
+        pipeline=pipeline,
+        data_reader=DummyDataReader(instrument_id, ticks),
+        db=sql_db_session,
+        instrument_id=instrument_id,
+    )
+
+    with pytest.raises(exc_cls, match=msg):
+        engine.run(run_id="real_crash")
+    for table in RUN_TABLES:
+        n = sql_db_session.scalar(
+            select(func.count())
+            .select_from(table)
+            .where(table.c.run_id == "real_crash")
+        )
+        assert n == 0, table.name

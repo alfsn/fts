@@ -47,7 +47,7 @@ class FakeMarketProvider(BaseMarketDataProvider):
     def get_market_data(self, request) -> MarketData | None:
         """Returns pre-canned data or simulates a failure."""
         if request.instrument_id in self.markets_to_fail:
-            raise ValueError(f"Simulated failure for {instrument_id}")
+            raise ValueError(f"Simulated failure for {request.instrument_id}")
         return self.data_to_return.get(request.instrument_id)
 
     # --- Other ABC methods (not used by the engine) ---
@@ -55,16 +55,18 @@ class FakeMarketProvider(BaseMarketDataProvider):
         return [md.details for md in self.data_to_return.values()]
 
     def get_market_details(self, instrument_id: str) -> Instrument:
-        return self.data_to_return.get(request.instrument_id).details
+        return self.data_to_return.get(instrument_id).details
 
     def get_order_book(self, instrument_id: str) -> OrderBook:
-        return self.data_to_return.get(request.instrument_id).order_book
+        return self.data_to_return.get(instrument_id).order_book
 
     def get_trade_history(self, instrument_id: str) -> List[Trade]:
-        return self.data_to_return.get(request.instrument_id).recent_trades
+        return self.data_to_return.get(instrument_id).recent_trades
 
     def get_bars(self, request) -> List[BarData]:
-        return getattr(self.data_to_return.get(instrument_id), "recent_bars", [])
+        return getattr(
+            self.data_to_return.get(request.instrument_id), "recent_bars", []
+        )
 
 
 class FakeExternalProvider(BaseExternalDataProvider):

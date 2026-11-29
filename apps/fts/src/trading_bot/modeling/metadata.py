@@ -7,6 +7,10 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 
+class LookaheadViolationError(ValueError):
+    """Raised when a model is evaluated on a timestamp within its training range."""
+
+
 class ONNXModelMetadata(BaseModel):
     """Schema representing the metadata serialized into exported ONNX models."""
 
@@ -89,7 +93,7 @@ class ONNXModelMetadata(BaseModel):
             train_end_date = train_end_date.replace(tzinfo=None)
 
         if tick_time <= train_end_date:
-            raise ValueError(
+            raise LookaheadViolationError(
                 f"Lookahead Guardrail Violation: Tick timestamp {tick_time} "
                 f"is within the training period (ended {train_end_date.isoformat()}) "
                 f"for strategy {strategy_name}. To bypass this check for diagnostic runs, "

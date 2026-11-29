@@ -232,6 +232,7 @@ def main() -> None:
 
     except Exception as e:
         logger.critical(f"Runner encountered critical error: {e}", exc_info=True)
+        sys.exit(1)
     finally:
         logger.info("Closing database connection.")
         db_session.close()

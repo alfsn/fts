@@ -181,7 +181,7 @@ class Portfolio:
             new_size = old_size + trade_delta
 
             is_flipping = (old_size * new_size) < 0
-            is_adding = abs(new_size) > abs(old_size)
+            is_adding = abs(new_size) > abs(old_size) and not is_flipping
             is_reducing = abs(new_size) < abs(old_size) and not is_flipping
 
             if is_adding:

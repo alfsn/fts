@@ -11,6 +11,7 @@ import logging
 from typing import List, Sequence
 
 from ..core.schemas import IngestionEngineOutput, TradeSignal
+from ..modeling.metadata import LookaheadViolationError
 from .abc import BaseStrategy
 
 # Get a logger for this module
@@ -54,7 +55,9 @@ class StrategyEngine:
                 f"strategies: [{strategy_names}]"
             )
 
-    def process_data_tick(self, data: IngestionEngineOutput) -> List[TradeSignal]:
+    def process_data_tick(
+        self, data: IngestionEngineOutput, *, raise_on_error: bool = False
+    ) -> List[TradeSignal]:
         """
         Processes one "tick" of data from the Ingestion Engine.
 
@@ -100,13 +103,16 @@ class StrategyEngine:
                         f"{len(signals)} signals."
                     )
 
+            except LookaheadViolationError:
+                raise
             except Exception as e:
-                # 4. Isolate failures
-                # Log the error but continue the loop
+                # 4. Isolate failures in live mode; fail loud when requested (backtests)
                 logger.error(
                     f"Error during evaluation of strategy '{strategy.name}': {e}",
                     exc_info=True,  # Includes stack trace in log
                 )
+                if raise_on_error:
+                    raise
 
         if all_signals:
             logger.info(
