@@ -4,7 +4,7 @@ from typing import ClassVar, Dict, Sequence, Tuple, Union
 import numpy as np
 import onnxruntime as ort
 
-from ..models import ONNXModelMetadata
+from .metadata import ONNXModelMetadata
 
 logger = logging.getLogger(__name__)
 

@@ -22,6 +22,11 @@ dependencies = [
 requires-python = ">=3.12"
 license = { text = "MIT" }
 
+# The nets trainers register themselves when this module is imported
+# (trading_bot.modeling.registry loads the group on first lookup).
+[project.entry-points."fts.trainers"]
+nets = "nets.training"
+
 [tool.uv.sources]
 fts = { workspace = true }
 

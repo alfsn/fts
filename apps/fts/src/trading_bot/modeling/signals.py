@@ -1,12 +1,18 @@
-# src/plugins/nets/output_selectors/abc.py
+"""A model's output turned into a trading signal: the signal enum and the
+selector interfaces. Concrete selectors live in the model plugins."""
 
 from abc import ABC, abstractmethod
+from enum import Enum
 from typing import Sequence, Tuple
 
 import numpy as np
 from trading_bot.core.schemas import BarData
 
-from ..enums import PredictionSignal
+
+class PredictionSignal(Enum):
+    UP = "UP"
+    FLAT = "FLAT"
+    DOWN = "DOWN"
 
 
 class BaseOutputSelector(ABC):

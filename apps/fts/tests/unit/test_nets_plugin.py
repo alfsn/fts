@@ -2,12 +2,12 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pytest
-from nets.enums import PredictionSignal
 from nets.output_selectors import DynamicThresholdClassifier, SimpleThresholdClassifier
 from quant_core.enums import AssetType, BarType, Geography
 from quant_core.models import CashBalance, TradFiDetails
 from trading_bot.core.schemas import BarData
 from trading_bot.core.transforms import LogReturnTransform
+from trading_bot.modeling import PredictionSignal
 
 # tests/unit/test_nets_plugin.py
 
@@ -163,8 +163,8 @@ def test_pytorch_trainers_validation_and_early_stopping(tmp_path):
 
 
 def test_sklearn_trainers(tmp_path):
-    from nets.models import BaseTrainerConfig
     from nets.training import LinearRegressionTrainer, XGBoostTrainer
+    from trading_bot.modeling import BaseTrainerConfig
 
     bars = [
         BarData(
@@ -243,7 +243,7 @@ def test_output_selectors():
 def test_onnx_predictor_shaping():
     from unittest.mock import MagicMock, patch
 
-    from nets.inference import ONNXPredictor
+    from trading_bot.modeling import ONNXPredictor
 
     # Mock ort.InferenceSession
     mock_session = MagicMock()
@@ -278,8 +278,9 @@ def test_onnx_predictor_shaping():
 
 
 def test_multidimensional_training(tmp_path):
-    from nets.models import BaseTrainerConfig, CNNConfig, NNTrainingConfig
+    from nets.models import CNNConfig, NNTrainingConfig
     from nets.training import CNNTrainer, LinearRegressionTrainer
+    from trading_bot.modeling import BaseTrainerConfig
 
     # Create multi-feature data
     bars = [
@@ -489,8 +490,9 @@ def test_bidirectional_lstm_slicing():
 
 
 def test_trainers_with_multi_step_horizon(tmp_path):
-    from nets.models import BaseTrainerConfig, CNNConfig, NNTrainingConfig
+    from nets.models import CNNConfig, NNTrainingConfig
     from nets.training import CNNTrainer, LinearRegressionTrainer, XGBoostTrainer
+    from trading_bot.modeling import BaseTrainerConfig
 
     bars = [
         BarData(
@@ -544,8 +546,7 @@ def test_onnx_metadata_serialization_and_guardrails(tmp_path):
 
     import onnx
     import onnxruntime as ort
-    from nets.inference import ONNXPredictor
-    from nets.models import BaseTrainerConfig, CNNConfig, NNTrainingConfig
+    from nets.models import CNNConfig, NNTrainingConfig
     from nets.output_selectors import SimpleThresholdClassifier
     from nets.strategies.nets_strategy import NetsStrategy
     from nets.training import CNNTrainer, LinearRegressionTrainer, XGBoostTrainer
@@ -556,6 +557,7 @@ def test_onnx_metadata_serialization_and_guardrails(tmp_path):
         Instrument,
         MarketData,
     )
+    from trading_bot.modeling import BaseTrainerConfig, ONNXPredictor
 
     # Generate sequential historical bars with fixed timezone
     base_time = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -598,7 +600,7 @@ def test_onnx_metadata_serialization_and_guardrails(tmp_path):
     model_path.write_bytes(onnx_bytes)
 
     # 2. Assert ONNXPredictor correctly loads custom_metadata and parses to ONNXModelMetadata
-    from nets.models import ONNXModelMetadata
+    from trading_bot.modeling import ONNXModelMetadata
 
     predictor = ONNXPredictor(str(model_path))
     assert isinstance(predictor.model_metadata, ONNXModelMetadata)
@@ -685,7 +687,6 @@ def test_onnx_metadata_serialization_and_guardrails(tmp_path):
 
 def test_trainer_base_classes():
     from nets.training import (
-        BaseONNXModelTrainer,
         BasePyTorchTrainer,
         CNNTrainer,
         LinearRegressionTrainer,
@@ -693,6 +694,7 @@ def test_trainer_base_classes():
         RNNTrainer,
         XGBoostTrainer,
     )
+    from trading_bot.modeling import BaseONNXModelTrainer
 
     # Assert explicit BaseONNXModelTrainer inheritance
     assert issubclass(LinearRegressionTrainer, BaseONNXModelTrainer)
@@ -752,9 +754,8 @@ def test_run_parameter_sweep_accepts_loaded_spec(tmp_path):
 def test_trained_model_reports_its_ic_to_the_registry():
     """R1: the registry used to read ``trainer.last_val_ic``, which no trainer
     sets, so every model's val_ic was None. It now reads best_val_metrics."""
-    from nets.models import BaseTrainerConfig
     from nets.training import LinearRegressionTrainer
-    from nets.training.evaluator import registry_metrics
+    from trading_bot.modeling import BaseTrainerConfig, registry_metrics
 
     rng = np.random.default_rng(3)
     closes = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, 300)))
@@ -787,8 +788,17 @@ def test_trained_model_reports_its_ic_to_the_registry():
 def test_registry_val_loss_is_nan_without_a_validation_set():
     """The trainers' fallback ({"loss": 999.0}, or the last training loss)
     is not a validation score."""
-    from nets.training.evaluator import registry_metrics
+    from trading_bot.modeling import registry_metrics
 
     metrics = registry_metrics({"loss": 999.0})
 
     assert np.isnan(metrics["val_loss"]) and metrics["val_ic_n"] == 0
+
+
+def test_xgboost_trainer_builds_with_its_default_config():
+    from nets.models import XGBoostConfig
+    from nets.training import XGBoostTrainer
+
+    trainer = XGBoostTrainer(lookback_period=10)
+    assert isinstance(trainer.config, XGBoostConfig)
+    assert trainer.lookback_period == 10

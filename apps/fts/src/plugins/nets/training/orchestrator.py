@@ -6,8 +6,6 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Union
 
 from nets.models import NNTrainingConfig
-from nets.training.evaluator import registry_metrics
-from nets.training.registry import get_trainer_and_config
 from quant_data.db import MarketDataRepository
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -23,6 +21,7 @@ from trading_bot.core.database import (
 from trading_bot.core.dataset import calculate_dataset_hash
 from trading_bot.core.repository import ModelRepository
 from trading_bot.core.transforms import BaseTransform
+from trading_bot.modeling import get_trainer_and_config, registry_metrics
 from trading_bot.utils.model_id import generate_model_id
 
 logger = logging.getLogger(__name__)

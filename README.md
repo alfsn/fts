@@ -61,9 +61,10 @@ Data Ingestion (Bars) → Strategy Engine (TradeSignal) → Risk Manager (OrderR
 5. **Monitoring** (`trading_bot/monitoring/`): Structured logging and SQLite prediction tracking (`DatabasePredictionLogger`).
 6. **Runs** (`trading_bot/runs/`): The only module that knows the run tables. `RunRecorder` writes a run (run card, model segments, orders, one row per fill at its bar time, predictions, equity); `RunStore` lists, loads and deletes whole runs. Everything lives in the one research database (`DATABASE_URL`, `dev.db`); bars come from the shared price cache (`market_cache.db`). Each backtest ends by replaying its saved fills, which must give the Portfolio's final positions and cash.
 7. **Backtesting & Catalog** (`trading_bot/backtesting/`, `trading_bot/core/catalog_repository.py`): Historical replay loop, HTML report/sweep exporters, and `CatalogQueryService`, the read side the workbench calls (models, runs, their KPIs and chart series).
+8. **Modeling** (`trading_bot/modeling/`): The framework-free half of model training: the trainer interfaces and registry (`@register_trainer`, found through the `fts.trainers` entry point), the shared windows + purged split, the ONNX model metadata, the `ONNXPredictor`, and the validation scorer. It never imports a model plugin or an ML library (import-linter contracts).
 
 Plugins in `apps/fts/src/plugins/`:
-* **`nets`**: PyTorch/sklearn/XGBoost training (`LSTM`, `RNN`, `CNN`, `LinearRegression`, `XGBoost`), Optuna hyperparameter search, ONNX export & inference, and confidence sizing.
+* **`nets`**: The PyTorch/sklearn/XGBoost model families (`LSTM`, `RNN`, `CNN`, `LinearRegression`, `XGBoost`) built on `trading_bot.modeling`, Optuna hyperparameter search, and confidence sizing. fts core doesn't depend on its plugins; the workspace installs them.
 * **`ccxt`**, **`yfinance`**, **`argentina`**: Market data provider plugins.
 
 ### `apps/portfolio_analyser`

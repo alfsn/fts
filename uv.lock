@@ -985,25 +985,29 @@ name = "fts"
 version = "0.1.0"
 source = { editable = "apps/fts/src/trading_bot" }
 dependencies = [
-    { name = "fts-plugin-argentina" },
-    { name = "fts-plugin-nets" },
+    { name = "numpy" },
+    { name = "onnx" },
+    { name = "onnxruntime" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "quant-core" },
     { name = "quant-data" },
     { name = "quant-ui" },
+    { name = "scikit-learn" },
     { name = "sqlalchemy" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "fts-plugin-argentina", editable = "apps/fts/src/plugins/argentina" },
-    { name = "fts-plugin-nets", editable = "apps/fts/src/plugins/nets" },
+    { name = "numpy" },
+    { name = "onnx" },
+    { name = "onnxruntime" },
     { name = "pydantic", specifier = ">=2.0.0" },
     { name = "pydantic-settings", specifier = ">=2.0.0" },
     { name = "quant-core", editable = "packages/quant_core" },
     { name = "quant-data", editable = "packages/quant_data" },
     { name = "quant-ui", editable = "packages/quant_ui" },
+    { name = "scikit-learn" },
     { name = "sqlalchemy", specifier = ">=2.0.44" },
 ]
 
@@ -1059,6 +1063,8 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "anywidget" },
+    { name = "fts-plugin-argentina" },
+    { name = "fts-plugin-nets" },
     { name = "ipykernel" },
     { name = "ipywidgets" },
     { name = "nbformat" },
@@ -1084,6 +1090,8 @@ requires-dist = [
     { name = "anywidget" },
     { name = "black", marker = "extra == 'dev'" },
     { name = "flake8", marker = "extra == 'dev'" },
+    { name = "fts-plugin-argentina", editable = "apps/fts/src/plugins/argentina" },
+    { name = "fts-plugin-nets", editable = "apps/fts/src/plugins/nets" },
     { name = "import-linter", marker = "extra == 'dev'" },
     { name = "ipykernel" },
     { name = "ipywidgets" },

@@ -6,12 +6,19 @@ from skl2onnx import to_onnx
 from sklearn.linear_model import LinearRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from trading_bot.core.dataset import DatasetBuilder
 from trading_bot.core.schemas import BarData
 from trading_bot.core.transforms import BaseTransform
+from trading_bot.modeling import (
+    BaseONNXModelTrainer,
+    BaseOutputSelector,
+    BaseTrainerConfig,
+    MetricsCalculator,
+    extract_validation_bars,
+    register_trainer,
+    selector_summary,
+)
 
 from ..models import (
-    BaseTrainerConfig,
     CNNConfig,
     LSTMConfig,
     NNTrainingConfig,
@@ -19,14 +26,14 @@ from ..models import (
     SimpleCNN,
     SimpleLSTM,
     SimpleRNN,
+    XGBoostConfig,
 )
-from ..output_selectors import BaseOutputSelector
-from .abc import BaseONNXModelTrainer, BasePyTorchTrainer, extract_validation_bars
-from .evaluator import MetricsCalculator, selector_summary
+from .abc import BasePyTorchTrainer
 
 logger = logging.getLogger(__name__)
 
 
+@register_trainer("linear_regression", config=BaseTrainerConfig)
 class LinearRegressionTrainer(BaseONNXModelTrainer):
     """
     Trains a Linear Regression model with a StandardScaler pipeline and exports to ONNX.
@@ -49,33 +56,11 @@ class LinearRegressionTrainer(BaseONNXModelTrainer):
     def _train_to_onnx(self, historical_bars: Sequence[BarData]) -> Any:
         logger.info(f"Training LinearRegression on {len(historical_bars)} bars.")
 
-        # 1. Structural Conversion (SOLID: Extract window logic to Core)
-        matrix = DatasetBuilder.to_matrix(
-            historical_bars, feature_cols=self.config.feature_cols
-        )
-
-        # Apply LogReturn (Python-side preprocessing for now)
-        returns = self.transform.transform(matrix)
-
-        if len(returns) < self.lookback_period + 1:
-            logger.error("Insufficient data for training.")
+        # 1. Windows + purged split (shared with every ONNX family)
+        data = self._prepare_windows(historical_bars, self.config)
+        if data is None:
             return None
-
-        # Create sliding windows
-        X_raw, y_raw = DatasetBuilder.create_sliding_windows(
-            returns, lookback=self.lookback_period, horizon=self.config.horizon
-        )
-
-        # Split into training and validation sets
-        X_train, y_train, X_val, y_val = (
-            DatasetBuilder.split_train_val_purged_embargoed(
-                X_raw,
-                y_raw,
-                val_ratio=self.config.validation_split,
-                horizon=self.config.horizon,
-                embargo_pct=self.config.embargo_pct,
-            )
-        )
+        X_train, y_train, X_val, y_val = data
 
         # Reshape X for sklearn (samples, lookback * features)
         X_train_flat = X_train.reshape(X_train.shape[0], -1)
@@ -128,6 +113,7 @@ class LinearRegressionTrainer(BaseONNXModelTrainer):
         return onx.SerializeToString()
 
 
+@register_trainer("xgboost", config=XGBoostConfig)
 class XGBoostTrainer(BaseONNXModelTrainer):
     """
     Trains an XGBoost model with a StandardScaler pipeline and exports to ONNX.
@@ -152,28 +138,10 @@ class XGBoostTrainer(BaseONNXModelTrainer):
 
         logger.info(f"Training XGBoost on {len(historical_bars)} bars.")
 
-        matrix = DatasetBuilder.to_matrix(
-            historical_bars, feature_cols=self.config.feature_cols
-        )
-        returns = self.transform.transform(matrix)
-
-        if len(returns) < self.lookback_period + 1:
+        data = self._prepare_windows(historical_bars, self.config)
+        if data is None:
             return None
-
-        X_raw, y_raw = DatasetBuilder.create_sliding_windows(
-            returns, lookback=self.lookback_period, horizon=self.config.horizon
-        )
-
-        # Split into training and validation sets
-        X_train, y_train, X_val, y_val = (
-            DatasetBuilder.split_train_val_purged_embargoed(
-                X_raw,
-                y_raw,
-                val_ratio=self.config.validation_split,
-                horizon=self.config.horizon,
-                embargo_pct=self.config.embargo_pct,
-            )
-        )
+        X_train, y_train, X_val, y_val = data
 
         X_train_flat = X_train.reshape(X_train.shape[0], -1)
         y_train_flat = y_train[:, -1, 0]
@@ -259,6 +227,7 @@ class XGBoostTrainer(BaseONNXModelTrainer):
         return onx.SerializeToString()
 
 
+@register_trainer("cnn", config=CNNConfig)
 class CNNTrainer(BasePyTorchTrainer):
     """
     Trains a CNN model and exports to ONNX.
@@ -270,11 +239,13 @@ class CNNTrainer(BasePyTorchTrainer):
         model_config: Union[CNNConfig, Dict[str, Any], None] = None,
         training_config: Union[NNTrainingConfig, Dict[str, Any], None] = None,
         output_selector: Optional[BaseOutputSelector] = None,
+        transform: Optional[BaseTransform] = None,
     ) -> None:
         super().__init__(
             lookback_period=lookback_period,
             training_config=training_config,
             output_selector=output_selector,
+            transform=transform,
         )
         self.model_class = SimpleCNN
         self.model_config = (
@@ -284,6 +255,7 @@ class CNNTrainer(BasePyTorchTrainer):
         )
 
 
+@register_trainer("rnn", config=RNNConfig)
 class RNNTrainer(BasePyTorchTrainer):
     """
     Trains an Elman RNN model and exports to ONNX.
@@ -295,11 +267,13 @@ class RNNTrainer(BasePyTorchTrainer):
         model_config: Union[RNNConfig, Dict[str, Any], None] = None,
         training_config: Union[NNTrainingConfig, Dict[str, Any], None] = None,
         output_selector: Optional[BaseOutputSelector] = None,
+        transform: Optional[BaseTransform] = None,
     ) -> None:
         super().__init__(
             lookback_period=lookback_period,
             training_config=training_config,
             output_selector=output_selector,
+            transform=transform,
         )
         self.model_class = SimpleRNN
         self.model_config = (
@@ -309,6 +283,7 @@ class RNNTrainer(BasePyTorchTrainer):
         )
 
 
+@register_trainer("lstm", config=LSTMConfig)
 class LSTMTrainer(BasePyTorchTrainer):
     """
     Trains a Long Short-Term Memory (LSTM) network and exports to ONNX.
@@ -320,11 +295,13 @@ class LSTMTrainer(BasePyTorchTrainer):
         model_config: Union[LSTMConfig, Dict[str, Any], None] = None,
         training_config: Union[NNTrainingConfig, Dict[str, Any], None] = None,
         output_selector: Optional[BaseOutputSelector] = None,
+        transform: Optional[BaseTransform] = None,
     ) -> None:
         super().__init__(
             lookback_period=lookback_period,
             training_config=training_config,
             output_selector=output_selector,
+            transform=transform,
         )
         self.model_class = SimpleLSTM
         self.model_config = (

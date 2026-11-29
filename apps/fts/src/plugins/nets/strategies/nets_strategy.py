@@ -6,11 +6,8 @@ import numpy as np
 from trading_bot.core.dataset import DatasetBuilder
 from trading_bot.core.schemas import IngestionEngineOutput, SignalType, TradeSignal
 from trading_bot.core.transforms import BaseTransform
+from trading_bot.modeling import BaseOutputSelector, ONNXPredictor, PredictionSignal
 from trading_bot.strategy.abc import BaseStrategy
-
-from ..enums import PredictionSignal
-from ..inference import ONNXPredictor
-from ..output_selectors import BaseOutputSelector
 
 logger = logging.getLogger(__name__)
 

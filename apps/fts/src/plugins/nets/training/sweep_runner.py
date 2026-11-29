@@ -3,7 +3,6 @@ from typing import Any, Dict, Optional, Union
 
 import pandas as pd
 import yaml
-from nets.inference import ONNXPredictor
 from nets.output_selectors import DynamicThresholdClassifier
 from nets.strategies.nets_strategy import NetsStrategy
 from nets.training.orchestrator import (
@@ -25,6 +24,7 @@ from trading_bot.execution.delay import KBarExecuteDelay
 from trading_bot.execution.engine import ExecutionEngine
 from trading_bot.execution.handlers.simulated_handler import SimulatedExecutionHandler
 from trading_bot.execution.slippage import FlatPriceSlip
+from trading_bot.modeling import ONNXPredictor
 from trading_bot.monitoring.prediction_logger import DatabasePredictionLogger
 from trading_bot.risk_management.manager import RiskManager
 from trading_bot.risk_management.portfolio import Portfolio
