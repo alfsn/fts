@@ -70,7 +70,7 @@ For each decision: who knows it today, and who should?
 | **M2b** | One cache file | Both apps point at one shared cache file through `MARKET_CACHE_URL` (D18). fts gets its own `Base`, and the FKs to `markets` go. | Where the cache lives |
 | W3a / W3b | Workbench shell; Cache + FX pages | As in the UI plan (split 2026-11-28, UI-plan D12); the Backtests page is built on M1. | — |
 | W4 | Cleanups | As in the UI plan. | — |
-| **M3** | Deployment ID | `deployment_id` = hash(commit, model file, config) and `strategy_line_id` = hash(strategy + config without the model), saved on runs, predictions and orders. The live runner stops making a new ID per process start. | What a version is |
+| **M3** | Deployment ID | `deployment_id` = hash(commit, model file, config) and `strategy_line_id` = hash(strategy + config without the model). The line, commit and dirty flag go on the run card, and the deployment on each run segment (orders and predictions reach both through `run_id`). The live runner stops making its run ID from a hash of the start time. [Design](#m3-design-deployment-id) | What a version is |
 | **M4** | Configurable fills | One `ExecutionSpec` (fractions, no `.get` defaults). `FillPrice` (`NextBarOpen` default, `NextBarClose`), `PriceSlip` (exists), `CommissionModel` (`PerShareCommission`) in `quant_core`. One builder turns the spec into `SimVenue`; the live runner and every backtest use it. | How fills and costs are simulated |
 | **R1** | Forecast maths in `quant_core` | `quant_core.analytics.forecast`: `rank_ic(pred, target)` (NaN when undefined), `ic_se_newey_west(pred, target, horizon)` built on the existing `hac_ols`, fold aggregates and their SE. A `ForecastMetrics` model (`extra="forbid"`, `min_obs`). `evaluator.py` calls these; its Pearson IC and `0.0` fallbacks go. | How IC and its SE are computed |
 | **R2** | One experiment loop | `ExperimentSpec` → builder → `run_experiment(spec)`. `search(base_spec, space, sampler, splitter, objective, aggregate, acceptance)` on Optuna, with the study name including a spec hash. Walk-forward folds, holdout scored once, candidate/rejected. Deletes `sweep_runner.py`, the duplicated parts of `orchestrator.py` and `hparam_search.py`, and `SweepSpec` (a sweep becomes a YAML with `sampler: grid`). Win rate comes from `quant_core` (closed round trips, NaN when none). | How experiments are split, searched, scored and accepted |
@@ -138,6 +138,42 @@ Known limits:
 1. A fixture backtest lands in one DB, and `delete` empties every run table.
 2. Fills carry the bar time, and the win rate is a number on a closed round trip.
 3. Removing a fill row makes the integrity check raise.
+
+## M3 design: deployment ID
+
+> Written 2026-11-28 against `eb6bdc1` (W4).
+
+**In plain words.** A run is one session. A deployment is one version of the bot (code + model file +
+settings), and a strategy line is the settings alone. Restarting the same version gives a new run
+on the same deployment. Retraining the model gives a new deployment on the same line.
+
+`trading_bot.deployment.deployment_ids(task, code)` is the only place that computes them:
+
+| `TaskConfig` part | line | deployment |
+|---|---|---|
+| `strategies` (minus model-file params), `sizing_strategy`, `market_ids` (sorted) | ✓ | ✓ |
+| model files: bytes → `generate_model_id`, sorted | | ✓ |
+| `git rev-parse HEAD`, plus a hash of `git diff HEAD --binary` (config-independent flags) and the untracked files when the tree is dirty; the task YAML itself is left out | | ✓ |
+| `name`, `loop_driver`, `market_provider`, `execution_handler`, `external_providers`, `extra_models` | | |
+
+- Canonical JSON (`sort_keys`) → sha256, 16 hex characters. Each payload carries `{"v": 1, "kind": ...}`, and the
+  deployment's payload includes the line ID.
+- A component names its model-file params in a `model_file_params` ClassVar (`ONNXPredictor`: `("model_path",)`), so a new
+  model family needs no change here. The path is never hashed; the bytes are.
+- Storage: `runs.strategy_line_id`, `runs.commit`, `runs.dirty`; `run_segments.deployment_id` next to `model_id` (an R2
+  walk-forward run has one segment per fold, so several deployments). `RunStore.list(strategy_line_id=...)`.
+- A dirty tree is allowed for simulated runs (the edits are in the ID). A non-simulated run refuses to start.
+- The runner's run ID is `<kind>_<deployment[:8]>_<UTC time>`.
+
+**Known limits.** (1) An explicit default and an omitted param hash differently (over-splits, never merges).
+(2) The bar interval isn't hashed (it sits in `loop_driver.data_reader`, and live hardcodes `1m`); M7 makes it a
+top-level field. (3) Data inputs (`external_providers`, the vendor) are covered only through the model bytes.
+(4) Fill rules are not in the ID (pitfall 9); M4 records them on the run. (5) Dependency versions count only
+through the committed `uv.lock`. (6) Sweep-runner runs have no IDs until R2 replaces it. (7) git is needed at
+runtime; a deploy without `.git` needs a baked-in commit (M7). (8) **Multi-strategy tasks:** the IDs keep the
+*set* of model files, not which strategy loads which, so swapping two strategies' model files keeps the same
+deployment ID. `deployment_ids` logs a warning when a task loads more than one distinct model file; strategies
+sharing one file count it once.
 
 ## M2 design: bars via `quant_data` (M2a + M2b)
 
@@ -347,7 +383,7 @@ acceptance:
 6. Undefined IC (constant predictions) is NaN, not 0.0.
 7. Win rate: closed round trips only, from `quant_core`, NaN with no trades.
 8. Commissions are costs, not cash flows (otherwise returns would look better).
-9. Fill rule changes (close → open) make old runs incomparable: the config hash in the deployment ID records the rule.
+9. Fill rule changes (close → open) make old runs incomparable. The deployment ID leaves execution out on purpose, so that a backtest and a live run of one version share it (M3 design). M4 records the fill rule on the run instead.
 10. Short holdouts: `holdout_bars` is in bars, and the holdout IC is always shown with its SE and n.
 11. Retrains split the live record: deployments are grouped into strategy lines.
 12. Live reconcile false alarms: instruments with open orders are skipped. Splits overnight still stop the bot (safe), and corporate actions are fetched before reconciling.
@@ -409,7 +445,7 @@ can't quietly undo it. A guard arrives **in the PR that makes it true**; adding 
 | M2b | Text test: no hardcoded cache file path; both apps read the one cache env var (`quant_data.db.cache.cache_url`) | test |
 | W3a | `streamlit` is imported only by `workbench` (forbidden for every package and app, `quant_ui` included); `workbench` never imports `quant_core.analytics` / `metrics`, `quant_data.db` / `providers` / `history`, `sqlalchemy`, or an app's internals (`portfolio_analyser.data_layer` / `main`, `trading_bot.runs` / `backtesting`, `nets`, `argentina`): pages draw and call use cases (`portfolio_analyser.review`, the fts catalog service). Text test: no `cummax` / `pct_change` / `cumprod` / `* 100` in the workbench | contracts + text test |
 | W3b | `quant_data.inspect` never reaches `quant_data.providers`, `yfinance` or `ccxt` (indirect imports included: the inspector only reads). Text test: only `quant_core.intervals.find_gaps` compares a hole with `max_gap` | contract + text test |
-| M3 | Text test: only the deployment-ID module computes the ID hash (no other `hashlib` use on commit/model/config) | test |
+| M3 | Text test: `hashlib` only in `trading_bot.deployment` and the allowlisted model/run/dataset hashes; `rev-parse` and `DeploymentIds(` only in `trading_bot.deployment` | test |
 | M4 | Text test: no `execution_delay_bars`, `slippage_bps` or `execution_price_source` in `trading_bot/` or `plugins/`; a spec test that every execution YAML loads with `extra="forbid"` | test |
 | R1 | Text test: no `corrcoef`, `spearmanr`, `pearsonr`, `.corr(` or `.corrwith(` in `trading_bot/` or `plugins/` (IC maths only in `quant_core`) | test |
 | R2 | `optuna` is imported only by the search module (`ignore_imports` lists nothing else); `sweep_runner`, `SweepSpec` and `run_model_backtest` don't exist (text test) | contract + test |

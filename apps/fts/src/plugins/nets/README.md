@@ -39,6 +39,7 @@ The plugin codebase is organized into domain-focused subfolders under `src/plugi
 ### `ONNXPredictor`
 The heart of the inference engine. It loads an ONNX model file and performs standardized inference. 
 *   **Contract**: Accepts arbitrary `numpy.ndarray` or `Dict[str, np.ndarray]` inputs and returns an `ndarray` of predictions. Input preparation is delegated to the `Transform` layer or the Strategy.
+*   **Version**: `model_file_params = ("model_path",)` tells `trading_bot.deployment` that `model_path` names the model file. The file's bytes go into the deployment ID, and the path is left out of the strategy line. A new predictor that loads a file declares the same thing.
 
 ### `BaseOutputSelector`
 Converts model predictions into unified signals and confidence.

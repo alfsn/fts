@@ -1,5 +1,4 @@
 import argparse
-import hashlib
 import logging
 import sys
 from datetime import datetime, timezone
@@ -16,12 +15,13 @@ from trading_bot.core.loop import (
 )
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.data_ingestion.engine import DataIngestionEngine
+from trading_bot.deployment import DeploymentError, GitCodeVersion, deployment_ids
 from trading_bot.execution.engine import ExecutionEngine
 from trading_bot.monitoring.logger import setup_logging
 from trading_bot.monitoring.prediction_logger import DatabasePredictionLogger
 from trading_bot.risk_management.manager import RiskManager
 from trading_bot.risk_management.portfolio import Portfolio
-from trading_bot.runs import RunHeader, SqlRunRecorder
+from trading_bot.runs import RunHeader, Segment, SqlRunRecorder
 from trading_bot.strategy.engine import StrategyEngine
 
 # src/trading_bot/__main__.py
@@ -67,6 +67,17 @@ def main() -> None:
         sys.exit(1)
 
     logger.info(f"Successfully loaded task: '{task_config.name}'")
+
+    # 1a. The strategy version: stable across restarts (M3)
+    try:
+        ids = deployment_ids(task_config, GitCodeVersion(exclude=[config_path]))
+    except DeploymentError as e:
+        logger.critical(f"Can't compute the deployment ID: {e}")
+        sys.exit(1)
+    logger.info(
+        f"Deployment {ids.deployment_id} on strategy line {ids.strategy_line_id} "
+        f"(commit {ids.code.commit[:12]}{', dirty' if ids.code.dirty else ''})"
+    )
 
     # 2. Initialize Database & Register Plugin Models
     try:
@@ -140,36 +151,7 @@ def main() -> None:
             )
             sys.exit(1)
 
-        # One recorder per session: every order, fill and prediction carries its run_id
-        start_ts = datetime.now(timezone.utc).isoformat()
-        session_hash = hashlib.sha256(start_ts.encode("utf-8")).hexdigest()[:16]
-        recorder = SqlRunRecorder(run_id=session_hash, kind=loop_driver.run_kind)
-        recorder.start(
-            db_session,
-            RunHeader(
-                run_id=session_hash,
-                kind=loop_driver.run_kind,
-                initial_cash=portfolio.initial_balance,
-            ),
-        )
-        db_session.commit()
-
-        execution_engine = ExecutionEngine(
-            execution_handler=execution_handler,
-            portfolio=portfolio,
-            recorder=recorder,
-        )
-
-        # 7. Bind Unified TradingPipeline
-        pipeline = TradingPipeline(
-            ingestion=ingestion_engine,
-            strategy=strategy_engine,
-            risk=risk_manager,
-            execution=execution_engine,
-            portfolio=portfolio,
-        )
-
-        # Safeguards:
+        # Safeguards, before anything is saved: a blocked run leaves no rows
         if isinstance(loop_driver, RealTimePollingLoop) and not market_provider:
             logger.critical(
                 "CRITICAL CONFIG ERROR: RealTimePollingLoop is configured, "
@@ -188,12 +170,58 @@ def main() -> None:
                 )
                 sys.exit(1)
 
+        # Uncommitted code can't be traced back to a commit: never trade it
+        if ids.code.dirty and not getattr(execution_handler, "is_simulated", False):
+            logger.critical(
+                "CRITICAL CONFIG ERROR: the working tree has uncommitted changes. "
+                "Commit them before running with a non-simulated execution handler."
+            )
+            sys.exit(1)
+
+        # One recorder per session: every order, fill and prediction carries its
+        # run_id. The run points at the version; the version outlives the run.
+        kind = loop_driver.run_kind
+        started = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        run_id = f"{kind}_{ids.deployment_id[:8]}_{started}"
+        recorder = SqlRunRecorder(run_id=run_id, kind=kind)
+        recorder.start(
+            db_session,
+            RunHeader(
+                run_id=run_id,
+                kind=kind,
+                initial_cash=portfolio.initial_balance,
+                strategy_line_id=ids.strategy_line_id,
+                commit=ids.code.commit,
+                dirty=ids.code.dirty,
+            ),
+        )
+        recorder.add_segment(
+            db_session,
+            Segment(model_id=ids.model_id, deployment_id=ids.deployment_id),
+        )
+        db_session.commit()
+
+        execution_engine = ExecutionEngine(
+            execution_handler=execution_handler,
+            portfolio=portfolio,
+            recorder=recorder,
+        )
+
+        # 7. Bind Unified TradingPipeline
+        pipeline = TradingPipeline(
+            ingestion=ingestion_engine,
+            strategy=strategy_engine,
+            risk=risk_manager,
+            execution=execution_engine,
+            portfolio=portfolio,
+        )
+
         logger.info(
             f"Event loop starting via driver: '{task_config.loop_driver.class_path}'"
         )
 
         # Register the prediction logger directly on the pipeline (Composition Root)
-        logger.info(f"Registering DatabasePredictionLogger for session: {session_hash}")
+        logger.info(f"Registering DatabasePredictionLogger for run: {run_id}")
 
         prediction_logger = DatabasePredictionLogger(
             db=db_session, recorder=recorder, commit=True

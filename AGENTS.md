@@ -30,6 +30,10 @@ Roadmap status lives in `docs/BACKLOG.md`; keep it updated there.
 - **UI code never calculates.** `quant_ui` only draws what `quant_core` gives it.
 - **Prices are cached raw (as traded), with corporate actions beside them.** Valuation uses raw prices × share counts; returns, charts, features and CCL use `quant_core.analytics.adjust(closes, actions, mode)` (`SPLIT` or `TOTAL_RETURN`). A model trained on raw equity bars learns fake −90% split days. Every cached bar records its `source`; one vendor per symbol. A bar still in progress is never cached (`save_bars` drops it), since a reader takes a cached daily bar for a close.
 
+## Strategy versions
+
+- **A version is `trading_bot.deployment.deployment_ids`.** `deployment_id` = code + model file bytes + strategy settings; `strategy_line_id` = the settings alone. Never hash commit, model or config anywhere else (text test). A component that loads a model file names its params in a `model_file_params` ClassVar. Execution and loop settings are not part of a version.
+
 ## Environment
 
 - Sync with `uv sync --all-extras --dev --all-packages`. A plain `uv sync` removes pytest and the workspace packages' dependencies.

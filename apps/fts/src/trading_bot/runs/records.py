@@ -12,7 +12,9 @@ RunKind = Literal["backtest", "live"]
 
 
 class _Record(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    # from_attributes: the store builds records straight from ORM rows
+    # (model_validate), so a new column is mapped in one place, the record.
+    model_config = ConfigDict(extra="forbid", frozen=True, from_attributes=True)
 
 
 class RunHeader(_Record):
@@ -25,6 +27,10 @@ class RunHeader(_Record):
     initial_cash: Optional[float] = None
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
+    # The strategy version (M3): None for runs that don't compute it (sweeps)
+    strategy_line_id: Optional[str] = None
+    commit: Optional[str] = None
+    dirty: Optional[bool] = None
 
 
 class RunMarket(_Record):
@@ -37,9 +43,11 @@ class RunMarket(_Record):
 
 
 class Segment(_Record):
-    """Which model traded the run from ``start_time`` to ``end_time``."""
+    """Which model (and deployment) traded the run from ``start_time`` to
+    ``end_time``. No times: the whole run."""
 
     model_id: Optional[str] = None
+    deployment_id: Optional[str] = None
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
 
@@ -87,4 +95,10 @@ class RunRecord(_Record):
     def model_id(self) -> Optional[str]:
         """The model of a single-segment run; None when there are several."""
         ids = {s.model_id for s in self.segments}
+        return ids.pop() if len(ids) == 1 else None
+
+    @property
+    def deployment_id(self) -> Optional[str]:
+        """The deployment of a single-deployment run; None when there are several."""
+        ids = {s.deployment_id for s in self.segments}
         return ids.pop() if len(ids) == 1 else None

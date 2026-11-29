@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import List, Optional
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Enum,
     ForeignKeyConstraint,
@@ -35,6 +36,12 @@ class RunLog(ResearchBase):
         String, index=True, nullable=True
     )
     initial_cash: Mapped[Optional[float]] = mapped_column(nullable=True)
+    # The strategy version (M3, trading_bot.deployment); the deployment is per segment
+    strategy_line_id: Mapped[Optional[str]] = mapped_column(
+        String, index=True, nullable=True
+    )
+    commit: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    dirty: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     start_time: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -55,6 +62,9 @@ class RunSegmentLog(ResearchBase):
     id: Mapped[int] = mapped_column(primary_key=True)
     run_id: Mapped[str] = mapped_column(String, index=True, nullable=False)
     model_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    deployment_id: Mapped[Optional[str]] = mapped_column(
+        String, index=True, nullable=True
+    )
     start_time: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

@@ -135,7 +135,7 @@ graph TD
 
 ### [RunRecorder, RunStore](file:///home/alfred/github/fts/apps/fts/src/trading_bot/runs/__init__.py)
 * **Used in:** `BacktestEngine`, the catalog, the visualizers, the sweep runner and the live runner.
-* **Quant Business Logic:** One home for "which tables make up a run" (M1). `SqlRunRecorder(run_id, kind)` writes a run into the session it is given and never commits; `RunStore` lists, loads (`RunRecord`: card, segments, equity, fills, predictions) and deletes runs. A run's model comes from its segments (one per backtest; one per fold in walk-forward). `check_fills_match` replays the saved fills with the `quant_core` ledger at the end of each backtest and raises `RunIntegrityError` if they don't give the Portfolio's final positions and cash. Old runs are disposable: `python -m trading_bot.runs.reset --db-url <url>`.
+* **Quant Business Logic:** One home for "which tables make up a run" (M1). `SqlRunRecorder(run_id, kind)` writes a run into the session it is given and never commits; `RunStore` lists, loads (`RunRecord`: card, segments, equity, fills, predictions) and deletes runs. A run's model and deployment come from its segments (one per backtest; one per fold in walk-forward), and its strategy line, commit and dirty flag from its card (M3, `trading_bot.deployment`). `check_fills_match` replays the saved fills with the `quant_core` ledger at the end of each backtest and raises `RunIntegrityError` if they don't give the Portfolio's final positions and cash. Old runs are disposable: `python -m trading_bot.runs.reset --db-url <url>`.
 
 ### [BacktestSpec](file:///home/alfred/github/fts/src/trading_bot/backtesting/spec.py)
 * **Used in:** [`03_custom_backtest.ipynb`](file:///home/alfred/github/fts/notebooks/03_custom_backtest.ipynb)

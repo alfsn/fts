@@ -194,6 +194,8 @@ class BacktestCatalogRepository:
                     strategy_name=header.strategy_name or "unknown",
                     instrument_id=header.instrument_id or "ALL",
                     model_id=record.model_id,
+                    strategy_line_id=header.strategy_line_id,
+                    deployment_id=record.deployment_id,
                     hyperparameters=(
                         model.hyperparameters
                         if model is not None and isinstance(model.hyperparameters, dict)
