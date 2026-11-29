@@ -35,7 +35,19 @@ def _point(field, offset):
 
 def test_open_is_stamped_at_the_start_and_close_at_the_end():
     assert PricePoint(field="open", offset=1).time(_bar()) == T0
-    assert PricePoint(field="close", offset=1).time(_bar()) == T0 + timedelta(days=1)
+    close = PricePoint(field="close", offset=1).time(_bar())
+    assert close == T0 + timedelta(days=1) - timedelta(microseconds=1)
+    assert close.date() == T0.date()
+
+
+def test_a_monthly_close_ends_at_the_calendar_month():
+    feb = _bar(interval="1mo").model_copy(
+        update={"timestamp": datetime(2026, 2, 1, tzinfo=timezone.utc)}
+    )
+    close = PricePoint(field="close", offset=1).time(feb)
+    assert close == datetime(2026, 3, 1, tzinfo=timezone.utc) - timedelta(
+        microseconds=1
+    )
 
 
 def test_close_needs_the_bar_interval():
@@ -75,6 +87,21 @@ def test_valid_targets(entry, exit_):
 def test_invalid_targets(entry, exit_):
     with pytest.raises(ValidationError):
         TargetSpec(entry=entry, exit=exit_)
+
+
+@pytest.mark.parametrize(
+    "entry, exit_, horizon",
+    [
+        (_point("open", 1), _point("open", 2), 1),
+        (_point("open", 1), _point("close", 1), 1),  # same bar, was 0
+        (_point("close", 0), _point("open", 1), 1),  # overnight
+        (_point("close", 0), _point("close", 3), 3),
+        (_point("open", 1), _point("close", 3), 3),  # was 2
+        (_point("open", 1), _point("open", 4), 3),
+    ],
+)
+def test_horizon_counts_the_bars_the_return_spans(entry, exit_, horizon):
+    assert TargetSpec(entry=entry, exit=exit_).horizon == horizon
 
 
 def test_target_spec_forbids_extra_fields():

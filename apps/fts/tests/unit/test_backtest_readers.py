@@ -58,7 +58,9 @@ def test_csv_backtest_data_reader(temp_csv_file):
     Verifies that CSVBacktestDataReader correctly parses CSV rows
     and yields chronological IngestionEngineOutput packets.
     """
-    reader = CSVBacktestDataReader(file_path=temp_csv_file, instrument_id="AAPL")
+    reader = CSVBacktestDataReader(
+        file_path=temp_csv_file, instrument_id="AAPL", interval="1m"
+    )
     ticks = list(reader.read_data())
 
     # Assertions
@@ -135,29 +137,6 @@ def test_historical_replay_loop_dependency_injection():
     calls = mock_pipeline.execute_single_tick.call_args_list
     assert calls[0][1]["ingestion_output"] == tick1
     assert calls[1][1]["ingestion_output"] == tick2
-
-
-def test_historical_replay_loop_backwards_compatibility_fallback(temp_csv_file):
-    """
-    Verifies that passing data_path to HistoricalReplayLoop triggers the
-    fallback compatibility flow and successfully replays OHLCV bars.
-    """
-    mock_pipeline = MagicMock(spec=TradingPipeline)
-
-    # Instantiate using legacy data_path signature
-    loop_driver = HistoricalReplayLoop(data_path=temp_csv_file)
-    loop_driver.start(pipeline=mock_pipeline)
-
-    # Should fall back to CSVBacktestDataReader and process the 2 ticks in the CSV
-    assert mock_pipeline.execute_single_tick.call_count == 2
-
-    # Verify first replayed tick parameters
-    called_tick = mock_pipeline.execute_single_tick.call_args_list[0][1][
-        "ingestion_output"
-    ]
-    assert isinstance(called_tick, IngestionEngineOutput)
-    assert any(m.instrument_id == "mock-btc" for m in called_tick.market_data)
-    assert called_tick.market_data[0].recent_bars[0].close == 102.0
 
 
 @pytest.fixture

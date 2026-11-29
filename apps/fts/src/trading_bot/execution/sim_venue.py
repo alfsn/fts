@@ -21,7 +21,9 @@ class SimVenue(BaseExecutionHandler):
     point ``fill`` (bar n + ``fill.offset``, its open or close), made worse by
     the slippage, and pays the commission (``ExecutionResult.fees``). The fill
     is stamped when that price traded (``PricePoint.time``): a close fill at
-    the bar's end.
+    the last instant of the bar's period. A close fill needs bars with an
+    interval; a bar without one is refused when it arrives, before any order
+    it could fill.
 
     It holds no cash or positions: the Portfolio is the only book. Make one
     with ``trading_bot.execution.build.build_venue``."""
@@ -121,6 +123,13 @@ class SimVenue(BaseExecutionHandler):
         for market_data in ingestion_output.market_data:
             if market_data.recent_bars:
                 instrument_id = market_data.instrument_id
+                bar = market_data.recent_bars[-1]
+                if self._spec.fill.field == "close" and not bar.interval:
+                    raise ValueError(
+                        f"A close fill needs bars with an interval to know when "
+                        f"they end; {instrument_id}'s bar at {bar.timestamp} has "
+                        "none (tick, volume and dollar bars have no fixed length)."
+                    )
                 self._latest_bars[instrument_id] = market_data.recent_bars[-1]
                 self._market_tick_counts[instrument_id] = (
                     self._market_tick_counts.get(instrument_id, 0) + 1

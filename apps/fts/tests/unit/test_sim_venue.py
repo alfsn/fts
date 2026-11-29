@@ -162,7 +162,7 @@ commission: {{kind: fraction_of_value, fraction: 0.0}}
     "field, price, stamped",
     [
         ("open", 100.0, T0 + timedelta(minutes=5)),  # bar t+1's start
-        ("close", 104.0, T0 + timedelta(minutes=10)),  # bar t+1's end
+        ("close", 104.0, T0 + timedelta(minutes=10, microseconds=-1)),  # its end
     ],
 )
 def test_yaml_fill_picks_and_stamps_the_price_of_the_next_bar(field, price, stamped):
@@ -177,12 +177,10 @@ def test_yaml_fill_picks_and_stamps_the_price_of_the_next_bar(field, price, stam
     assert fill.timestamp == stamped
 
 
-def test_a_close_fill_on_a_bar_without_interval_raises():
+def test_a_close_fill_refuses_a_bar_without_interval_before_any_order():
     sim = venue(field="close")
-    order_id = sim.execute_order(order()).order_id
     with pytest.raises(ValueError, match="interval"):
-        sim.on_tick(tick(1, 100.0, 104.0, interval=None))
-    assert sim.get_order_status(order_id).status == OrderStatus.OPEN
+        sim.on_tick(tick(0, 100.0, 104.0, interval=None))
 
 
 def test_fill_defaults_to_next_bar_open():

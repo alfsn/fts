@@ -7,17 +7,18 @@ the next bar's open. Fills and targets are both price points:
 - a **fill** (``SimVenueSpec.fill``) is where a market order trades: ``open``
   or ``close``, offset >= 1 (checked by the venue spec);
 - a **target** (``TargetSpec``) is the log return from an ``entry`` point to
-  an ``exit`` point, ``log(exit / entry)``; its horizon is the bars between.
+  an ``exit`` point, ``log(exit / entry)``; its horizon is the bars it spans.
 
 Shared by fts's venue and trainers, and later by the analyser's what-if (A1).
 """
 
-from datetime import datetime
+import math
+from datetime import datetime, timedelta
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .intervals import interval_to_timedelta
+from .intervals import bar_end
 from .models import BarData
 
 PriceField = Literal["open", "high", "low", "close"]
@@ -36,9 +37,12 @@ class PricePoint(BaseModel):
         return f"{self.field}[t+{self.offset}]" if self.offset else f"{self.field}[t]"
 
     def time(self, bar: BarData) -> datetime:
-        """When this price traded: the bar's start for ``open``, its end
-        (start + interval) for ``close``. High and low happened at an unknown
-        moment inside the bar, so they have no time."""
+        """When this price traded: the bar's start for ``open``; for
+        ``close``, the last instant of the bar's own period (its end minus
+        1 µs), so a daily close keeps its date and sorts after that bar's
+        open. Not the exchange's session close: that needs a calendar. High
+        and low happened at an unknown moment inside the bar, so they have
+        no time."""
         if self.field == "open":
             return bar.timestamp
         if self.field == "close":
@@ -47,8 +51,17 @@ class PricePoint(BaseModel):
                     f"A close price point needs the bar's interval to know when "
                     f"the bar ends; the bar at {bar.timestamp} has none."
                 )
-            return bar.timestamp + interval_to_timedelta(bar.interval)
+            return bar_end(bar.timestamp, bar.interval) - timedelta(microseconds=1)
         raise ValueError(f"A {self.field} price has no known time inside its bar.")
+
+
+def _slot(point: PricePoint, late: bool) -> int:
+    """``point`` on the half-bar timeline of ``TargetSpec.horizon``."""
+    if point.field == "open":
+        return 2 * point.offset
+    if point.field == "close":
+        return 2 * point.offset + 1
+    return 2 * point.offset + (1 if late else 0)
 
 
 class TargetSpec(BaseModel):
@@ -87,8 +100,17 @@ class TargetSpec(BaseModel):
 
     @property
     def horizon(self) -> int:
-        """Bars between entry and exit (purge, embargo and HAC lags read it)."""
-        return self.exit.offset - self.entry.offset
+        """How many bars the target's return spans (purge, embargo and HAC
+        lags read it), at least 1.
+
+        Prices sit on a timeline of half-bar slots: ``open[k]`` at 2k,
+        ``close[k]`` at 2k + 1, and the gap from ``close[k]`` to ``open[k+1]``
+        is its own slot, whether the market closed in between or not. High
+        and low are somewhere inside their bar, so they count as early as an
+        entry and as late as an exit (the safe side for purging). The horizon
+        is the slots spanned, in whole bars: open[1]→close[3] spans 3 bars."""
+        slots = _slot(self.exit, late=True) - _slot(self.entry, late=False)
+        return max(1, math.ceil(slots / 2))
 
     @property
     def label(self) -> str:

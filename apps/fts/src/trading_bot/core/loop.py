@@ -115,7 +115,6 @@ class HistoricalReplayLoop(BaseEventLoop):
     def __init__(
         self,
         data_reader: Optional[BaseBacktestDataReader] = None,
-        data_path: Optional[str] = None,
         save_backtest_report: bool = False,
         backtest_report_dir: Optional[str] = None,
     ) -> None:
@@ -123,12 +122,10 @@ class HistoricalReplayLoop(BaseEventLoop):
         Initializes the backtest replay scheduler.
 
         :param data_reader: Pluggable backtesting data reader that streams chronological ticks.
-        :param data_path: Deprecated data path parameter.
         :param save_backtest_report: Whether to automatically save backtest visualizations as HTML.
         :param backtest_report_dir: Directory where the exported HTML report will be saved.
         """
         self.data_reader = data_reader
-        self.data_path = data_path
         self.save_backtest_report = save_backtest_report
         self.backtest_report_dir = backtest_report_dir
 
@@ -141,15 +138,9 @@ class HistoricalReplayLoop(BaseEventLoop):
         logger.info("Starting HistoricalReplayLoop simulation...")
 
         reader = self.data_reader
-        if not reader and self.data_path:
-            # Fallback for backwards compatibility with legacy configurations and test suites
-            from ..backtesting.readers import CSVBacktestDataReader
-
-            reader = CSVBacktestDataReader(self.data_path, "mock-btc")
-
         if not reader:
             logger.warning(
-                "No data_reader or data_path provided to HistoricalReplayLoop. Skipping playback."
+                "No data_reader provided to HistoricalReplayLoop. Skipping playback."
             )
             return
 
