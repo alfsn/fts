@@ -1,0 +1,18 @@
+# Reusable Component Spec: the simulator at Binance spot costs, and the portfolio
+# Where orders go (trading_bot.execution.spec.SimVenueSpec, M4)
+venue:
+  kind: simulated               # backtests and sweeps only accept the simulator
+  delay_bars: 1                 # a signal on bar t fills on bar t+1
+  fill_price:
+    kind: next_bar_open
+  slippage:
+    kind: flat
+    fraction: 0.001             # 0.1% against the trader on both sides
+  commission:
+    kind: fraction_of_value     # binance spot regular tier: 0.1% of trade value
+    fraction: 0.001
+# Starting cash and sizing (trading_bot.core.spec_models.PortfolioSpec)
+portfolio:
+  initial_balance: 10000.0
+  quote_currency: "USD"
+  position_size_pct: 0.10

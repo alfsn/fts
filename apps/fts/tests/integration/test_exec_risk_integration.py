@@ -67,6 +67,7 @@ def mock_handler() -> MagicMock:
     """Mocks the BaseExecutionHandler."""
     handler = MagicMock(spec=BaseExecutionHandler)
     handler.market_name.value = "mock_market"
+    handler.buy_cost.side_effect = lambda quantity, price: quantity * price
     return handler
 
 

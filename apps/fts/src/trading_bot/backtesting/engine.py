@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from ..backtesting.abc import BaseBacktestDataReader
 from ..core.loop import HistoricalReplayLoop
 from ..core.pipeline import TradingPipeline
+from ..execution.abc import BaseExecutionHandler
 from ..runs import (
     EquityPoint,
     RunHeader,
@@ -60,6 +61,14 @@ class BacktestEngine:
         )
         self.model_id = model_id
 
+    def _venue_record(self) -> Optional[Dict[str, Any]]:
+        """The venue for the run card, as the venue describes itself (M4)."""
+        execution = getattr(self.pipeline, "execution", None)
+        venue = getattr(execution, "handler", None)
+        if isinstance(venue, BaseExecutionHandler):
+            return venue.venue_record()
+        return None
+
     def run(
         self, run_id: Optional[str] = None, clear_previous_run: bool = False
     ) -> BacktestResult:
@@ -78,7 +87,14 @@ class BacktestEngine:
         if not run_id or run_id == "backtest_run":
             dataset_sha = getattr(self.data_reader, "dataset_sha", None)
             if self.model_id and dataset_sha:
-                run_id = generate_backtest_run_id(self.model_id, dataset_sha)
+                # Fill rules are part of the run (as in the sweep): two
+                # venues must not share, and overwrite, one run_id.
+                venue = self._venue_record()
+                run_id = generate_backtest_run_id(
+                    self.model_id,
+                    dataset_sha,
+                    params={"venue": venue} if venue else None,
+                )
             else:
                 ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
                 short_uid = uuid.uuid4().hex[:8]
@@ -104,6 +120,7 @@ class BacktestEngine:
                 strategy_name=strategy_name,
                 instrument_id=self.instrument_id,
                 initial_cash=portfolio.cash_balance,
+                venue=self._venue_record(),
             ),
         )
 

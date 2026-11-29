@@ -183,7 +183,9 @@ class TestExecutionEngine:
 
         # 3. Portfolio was updated
         mock_portfolio.add_open_order.assert_called_once_with(
-            sample_result_open.order_id, sample_order_request
+            sample_result_open.order_id,
+            sample_order_request,
+            reserve=mock_handler.buy_cost.return_value,
         )
         mock_portfolio.update_order_status.assert_not_called()
 

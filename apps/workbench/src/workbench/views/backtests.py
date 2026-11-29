@@ -59,6 +59,7 @@ st.dataframe(
                 "Run ID": r.run_id,
                 "Line": r.strategy_line_id,
                 "Deployment": r.deployment_id,
+                "Fill rule": r.fill_rule,
                 "Model": r.model_id,
                 "Strategy": r.strategy_name,
                 "Instrument": r.instrument_id,

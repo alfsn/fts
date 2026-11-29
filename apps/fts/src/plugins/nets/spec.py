@@ -6,11 +6,12 @@ from pydantic import Field, model_validator
 from trading_bot.core.spec_base import BaseComposableSpec
 from trading_bot.core.spec_models import (
     DateRangeSpec,
-    ExecutionRiskSpec,
     FeatureSetSpec,
     MarketSpec,
     OptunaStudySpec,
+    PortfolioSpec,
 )
+from trading_bot.execution.spec import SimVenueSpec
 
 
 class HParamStudySpec(BaseComposableSpec):
@@ -45,7 +46,7 @@ class SweepSpec(BaseComposableSpec):
     """
     Specification model for controlled parameter sweep experiments.
     Composes market selection, feature set parameters, date ranges, sweep parameters,
-    base model/training parameters, and execution risk parameters.
+    base model/training parameters, and the venue and portfolio.
     """
 
     sweep_name: str = Field(
@@ -65,7 +66,8 @@ class SweepSpec(BaseComposableSpec):
     features: FeatureSetSpec = Field(default_factory=FeatureSetSpec)
     train_dates: DateRangeSpec = Field(default_factory=DateRangeSpec)
     test_dates: DateRangeSpec = Field(default_factory=DateRangeSpec)
-    execution: ExecutionRiskSpec = Field(default_factory=ExecutionRiskSpec)
+    venue: SimVenueSpec
+    portfolio: PortfolioSpec = Field(default_factory=PortfolioSpec)
 
     base_model_params: Dict[str, Any] = Field(
         default_factory=dict, description="Fixed non-swept model hyperparameters"

@@ -18,17 +18,25 @@ sizing_strategy:
   class_path: "trading_bot.risk_management.sizing.fixed_amount.FixedAmountSizer"
   params:
     default_amount_quote: 1000.0
-execution_handler:
-  class_path: "trading_bot.execution.handlers.simulated_handler.SimulatedExecutionHandler"
-  params:
-    delay_model:
-      class_path: "trading_bot.execution.delay.KBarExecuteDelay"
-      params:
-        k: 1
-    slippage_model:
-      class_path: "trading_bot.execution.slippage.FlatPriceSlip"
-      params:
-        slippage_pct: 0.0
+# Where orders go (M4). `kind: simulated` is the simulator and its fill rules;
+# a handler loaded by class path is
+#   venue: {kind: plugin, class_path: "...", params: {...}}
+venue:
+  kind: simulated
+  delay_bars: 1                 # a signal on bar t fills on bar t+1
+  fill_price:
+    kind: next_bar_open         # or next_bar_close; next_bar_open if left out
+  slippage:
+    kind: flat
+    fraction: 0.0               # against the trader on both sides (0.001 = 0.1%)
+  commission:
+    kind: fraction_of_value     # binance spot regular tier: 0.1% of trade value
+    fraction: 0.001
+    # US stocks at IBKR Pro fixed pricing (interactivebrokers.com/en/pricing/commissions-stocks.php):
+    # kind: per_share
+    # per_share: 0.005
+    # min_per_order: 1.00
+    # max_fraction_of_value: 0.01
 loop_driver:
   class_path: "trading_bot.core.loop.HistoricalReplayLoop"
   params:

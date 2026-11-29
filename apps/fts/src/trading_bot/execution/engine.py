@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from quant_core.enums import OrderSide
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -283,13 +284,21 @@ class ExecutionEngine:
             # Don't raise - portfolio can be resynced later
             self._queue_for_reconciliation(result.order_id, order, "portfolio_resync")
 
+    def _reserve(self, order: OrderRequest) -> Optional[float]:
+        """Cash to hold for an open BUY: the venue's ``buy_cost``."""
+        if order.side != OrderSide.BUY:
+            return None
+        return self.handler.buy_cost(order.quantity, order.price)
+
     def _apply_to_portfolio(
         self, db: Session, order: Optional[OrderRequest], result: ExecutionResult
     ):
         """Track or fill the order in the Portfolio, saving the fill first.
         Raises on any failure (reconciliation counts it as failed)."""
         if result.status == OrderStatus.OPEN and order:
-            self.portfolio.add_open_order(result.order_id, order)
+            self.portfolio.add_open_order(
+                result.order_id, order, reserve=self._reserve(order)
+            )
         else:
             if order and isinstance(getattr(self.portfolio, "open_orders", None), dict):
                 if result.order_id not in self.portfolio.open_orders:
@@ -298,7 +307,9 @@ class ExecutionEngine:
                         f"without being previously tracked as OPEN. Temporarily tracking it "
                         f"to process the fill."
                     )
-                    self.portfolio.add_open_order(result.order_id, order)
+                    self.portfolio.add_open_order(
+                        result.order_id, order, reserve=self._reserve(order)
+                    )
             # Fills are the truth: commit the fill (with any pending order
             # row) before the Portfolio applies it. If the commit fails the
             # Portfolio is untouched and the order stays open, so the next

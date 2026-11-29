@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import List, Optional
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     Enum,
@@ -42,6 +43,10 @@ class RunLog(ResearchBase):
     )
     commit: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     dirty: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    # Where the orders went (M4): a simulated run's SimVenueSpec as JSON, or
+    # a plugin's {kind, class_path}. Not part of the deployment ID, so it is
+    # kept here.
+    venue: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     start_time: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -153,6 +158,8 @@ class TradeLog(ResearchBase):
     # The quantity and price of this specific fill
     quantity: Mapped[float] = mapped_column(nullable=False)
     fill_price: Mapped[float] = mapped_column(nullable=False)
+    # Commission paid on this fill (a cost, not a cash flow)
+    fees: Mapped[float] = mapped_column(nullable=False, default=0.0)
 
     # The bar time of the fill (ExecutionResult.timestamp), never the wall clock
     fill_timestamp: Mapped[datetime] = mapped_column(

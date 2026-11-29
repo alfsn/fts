@@ -2,7 +2,7 @@
 """What callers see of a run: plain Pydantic records, never ORM rows."""
 
 from datetime import datetime
-from typing import List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict
 
@@ -31,6 +31,10 @@ class RunHeader(_Record):
     strategy_line_id: Optional[str] = None
     commit: Optional[str] = None
     dirty: Optional[bool] = None
+    # Where the orders went (M4): a simulated run's full SimVenueSpec, or a
+    # plugin's {kind, class_path} (never its params). A plain dict, so
+    # ``runs`` never imports ``execution``.
+    venue: Optional[Dict[str, Any]] = None
 
 
 class RunMarket(_Record):
@@ -69,6 +73,7 @@ class Fill(_Record):
     outcome: Optional[str] = None
     quantity: float
     fill_price: float
+    fees: float = 0.0  # commission, in the quote currency
     fill_timestamp: datetime
 
 

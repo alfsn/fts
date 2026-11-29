@@ -197,18 +197,11 @@ def test_full_cli_workflow(isolated_cli_env):
             "class_path": "trading_bot.risk_management.sizing.fixed_amount.FixedAmountSizer",
             "params": {"default_amount_quote": 1000.0},
         },
-        "execution_handler": {
-            "class_path": "trading_bot.execution.handlers.simulated_handler.SimulatedExecutionHandler",
-            "params": {
-                "delay_model": {
-                    "class_path": "trading_bot.execution.delay.KBarExecuteDelay",
-                    "params": {"k": 1},
-                },
-                "slippage_model": {
-                    "class_path": "trading_bot.execution.slippage.FlatPriceSlip",
-                    "params": {"slippage_pct": 0.0},
-                },
-            },
+        "venue": {
+            "kind": "simulated",
+            "delay_bars": 1,
+            "slippage": {"kind": "flat", "fraction": 0.0},
+            "commission": {"kind": "fraction_of_value", "fraction": 0.001},
         },
         "loop_driver": {
             "class_path": "trading_bot.core.loop.HistoricalReplayLoop",

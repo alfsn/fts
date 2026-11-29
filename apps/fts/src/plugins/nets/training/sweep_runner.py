@@ -20,10 +20,9 @@ from trading_bot.core.performance import trade_win_rate
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.core.repository import ModelRepository
 from trading_bot.core.schemas import BarData
-from trading_bot.execution.delay import KBarExecuteDelay
+from trading_bot.execution.build import build_venue
 from trading_bot.execution.engine import ExecutionEngine
-from trading_bot.execution.handlers.simulated_handler import SimulatedExecutionHandler
-from trading_bot.execution.slippage import FlatPriceSlip
+from trading_bot.execution.spec import SimVenueSpec
 from trading_bot.modeling import ONNXPredictor
 from trading_bot.monitoring.prediction_logger import DatabasePredictionLogger
 from trading_bot.risk_management.manager import RiskManager
@@ -40,6 +39,7 @@ def run_model_backtest(
     model_entry: ModelRegistryLog,
     test_start_date: Union[str, Any],
     test_end_date: Union[str, Any],
+    venue: SimVenueSpec,
     backtest_params: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
@@ -61,10 +61,14 @@ def run_model_backtest(
             if ds:
                 test_dataset_sha = ds.hash
 
+        # The simulated venue, from the spec's fill rules (M4)
+        handler = build_venue(venue)
         run_id = generate_backtest_run_id(
             model_id=model_entry.model_id,
             test_dataset_sha=test_dataset_sha,
-            params=backtest_params,
+            # Fill rules are part of the run: two sweeps that differ only in
+            # execution must not share (and overwrite) a run_id.
+            params={**backtest_params, "venue": handler.venue_record()},
         )
 
         # Build Strategy Components
@@ -122,17 +126,7 @@ def run_model_backtest(
         sizer = FixedPercentageSizer(
             default_percentage=backtest_params.get("position_size_pct", 0.10)
         )
-        risk_manager = RiskManager(portfolio=portfolio, sizer=sizer)
-
-        # Build Execution Engine with delay & slippage
-        exec_delay = KBarExecuteDelay(k=backtest_params.get("execution_delay_bars", 1))
-        slippage = FlatPriceSlip(
-            slippage_pct=backtest_params.get("slippage_bps", 5.0) / 10000.0
-        )
-        handler = SimulatedExecutionHandler(
-            delay_model=exec_delay,
-            slippage_model=slippage,
-        )
+        risk_manager = RiskManager(portfolio=portfolio, sizer=sizer, venue=handler)
         # BacktestEngine.run rebinds both to the run's recorder
         recorder = SqlRunRecorder(run_id=run_id, kind="backtest")
         exec_engine = ExecutionEngine(
@@ -257,7 +251,7 @@ def run_parameter_sweep(
             model_entry = model_repo.get_model(train_res.model_id)
 
         # 3. Execute Out-of-Sample Backtest
-        backtest_params = spec.execution.model_dump()
+        backtest_params = spec.portfolio.model_dump()
         backtest_params["feature_cols"] = spec.features.feature_cols
         backtest_params["feature_pipeline"] = spec.features.feature_pipeline
         backtest_params["lookback_period"] = spec.features.lookback_period
@@ -266,6 +260,7 @@ def run_parameter_sweep(
             model_entry=model_entry,
             test_start_date=spec.test_dates.start_date,
             test_end_date=spec.test_dates.end_date,
+            venue=spec.venue,
             backtest_params=backtest_params,
         )
 

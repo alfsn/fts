@@ -7,6 +7,7 @@ This module uses pydantic-settings to load configuration from
 environment variables and .env files, providing a single, validated
 source of truth for all other modules.
 """
+
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any, Dict, List, Literal, Optional
 from dotenv import dotenv_values
 from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from trading_bot.execution.spec import VenueSpec
 
 
 class ComponentConfig(BaseModel):
@@ -43,9 +45,10 @@ class TaskConfig(BaseModel):
     external_providers: List[ComponentConfig] = Field(default_factory=list)
     strategies: List[ComponentConfig]
     sizing_strategy: ComponentConfig
-    execution_handler: Optional[ComponentConfig] = Field(
-        None,
-        description="Dynamic execution handler configuration (e.g., PolymarketHandler)",
+    venue: VenueSpec = Field(
+        ...,
+        description="Where orders go: `kind: simulated` (fill rules) or "
+        "`kind: plugin` (a handler by class path)",
     )
     market_ids: List[str]
     extra_models: List[str] = Field(

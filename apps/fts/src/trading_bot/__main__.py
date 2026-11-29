@@ -16,6 +16,7 @@ from trading_bot.core.loop import (
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.data_ingestion.engine import DataIngestionEngine
 from trading_bot.deployment import DeploymentError, GitCodeVersion, deployment_ids
+from trading_bot.execution.build import build_venue
 from trading_bot.execution.engine import ExecutionEngine
 from trading_bot.monitoring.logger import setup_logging
 from trading_bot.monitoring.prediction_logger import DatabasePredictionLogger
@@ -112,13 +113,9 @@ def main() -> None:
 
         sizing_strategy = PluginLoader.instantiate(task_config.sizing_strategy)
 
-        if not task_config.execution_handler:
-            logger.critical(
-                "No execution_handler component configured in task YAML config!"
-            )
-            sys.exit(1)
-
-        execution_handler = PluginLoader.instantiate(task_config.execution_handler)
+        # The simulator from its fill rules, or a handler by class path (M4)
+        execution_handler = build_venue(task_config.venue)
+        venue_name = getattr(task_config.venue, "class_path", "SimVenue")
 
         # 6. Bind into Core Orchestration Engines
 
@@ -136,6 +133,7 @@ def main() -> None:
         risk_manager = RiskManager(
             portfolio=portfolio,
             sizer=sizing_strategy,
+            venue=execution_handler,
         )
 
         # 6a. Instantiate the Configured Loop Driver (its kind names the run)
@@ -165,7 +163,7 @@ def main() -> None:
             ):
                 logger.critical(
                     f"CRITICAL CONFIG ERROR: Loop driver is HistoricalReplayLoop, "
-                    f"but execution handler '{task_config.execution_handler.class_path}' is not simulated! "
+                    f"but execution handler '{venue_name}' is not simulated! "
                     f"Running a backtest with a live execution handler is blocked to prevent accidental trades."
                 )
                 sys.exit(1)
@@ -193,6 +191,7 @@ def main() -> None:
                 strategy_line_id=ids.strategy_line_id,
                 commit=ids.code.commit,
                 dirty=ids.code.dirty,
+                venue=execution_handler.venue_record(),
             ),
         )
         recorder.add_segment(

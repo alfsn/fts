@@ -7,10 +7,11 @@ from trading_bot.core.spec_base import BaseComposableSpec
 from trading_bot.core.spec_models import (
     ClassifierSpec,
     DateRangeSpec,
-    ExecutionRiskSpec,
     FeatureSetSpec,
     MarketSpec,
+    PortfolioSpec,
 )
+from trading_bot.execution.spec import SimVenueSpec
 
 
 class BacktestSpec(BaseComposableSpec):
@@ -22,7 +23,8 @@ class BacktestSpec(BaseComposableSpec):
 
     market: MarketSpec = Field(default_factory=MarketSpec)
     dates: DateRangeSpec = Field(default_factory=DateRangeSpec)
-    execution: ExecutionRiskSpec = Field(default_factory=ExecutionRiskSpec)
+    venue: SimVenueSpec
+    portfolio: PortfolioSpec = Field(default_factory=PortfolioSpec)
     classifier: ClassifierSpec = Field(default_factory=ClassifierSpec)
     features: FeatureSetSpec = Field(default_factory=FeatureSetSpec)
 

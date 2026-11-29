@@ -3,7 +3,7 @@
 imports:
   - "specs/components/markets/btc_usdt_30m.yaml"
   - "specs/components/features/ohlcv_transforms.yaml"
-  - "specs/components/execution/default_paper_execution.yaml"
+  - "specs/components/venue/simulated_binance_spot.yaml"
 
 sweep_name: "xgboost_max_depth_sweep"
 model_type: "xgboost"
