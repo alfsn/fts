@@ -153,7 +153,16 @@ sizing_strategy:
   class_path: "nets.sizing.confidence_sizer.ConfidenceSizer"
   params:
     base_amount_quote: 1000.0
+
+# How simulated orders fill (trading_bot.execution.spec.ExecutionSpec)
+execution:
+  delay_bars: 1
+  fill_price: {kind: next_bar_open}
+  slippage: {kind: flat, fraction: 0.001}
+  commission: {kind: fraction_of_value, fraction: 0.001}
 ```
+
+A full task (loop driver, data reader) is `apps/fts/nets_task.yaml`.
 
 ---
 

@@ -190,6 +190,7 @@ class SqlRunRecorder:
                 outcome=order.outcome,
                 quantity=result.filled_quantity,
                 fill_price=result.avg_price,
+                fees=result.fees,
                 fill_timestamp=result.timestamp,
             )
         )

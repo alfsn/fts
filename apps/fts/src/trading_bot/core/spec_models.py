@@ -41,15 +41,10 @@ class FeatureSetSpec(BaseModel):
     )
 
 
-class ExecutionRiskSpec(BaseModel):
-    """Specification model for order execution, latency delay, slippage, and portfolio sizing."""
+class PortfolioSpec(BaseModel):
+    """Starting cash, accounting currency and position sizing of a simulated run.
+    How its orders fill is ``trading_bot.execution.spec.ExecutionSpec``."""
 
-    execution_delay_k: int = Field(
-        default=1, ge=0, description="Bar execution delay k for orders"
-    )
-    slippage_pct: float = Field(
-        default=0.001, ge=0.0, description="Flat price slippage percentage per fill"
-    )
     initial_balance: float = Field(
         default=10000.0, gt=0.0, description="Starting cash balance in quote currency"
     )

@@ -792,3 +792,92 @@ def test_registry_val_loss_is_nan_without_a_validation_set():
     metrics = registry_metrics({"loss": 999.0})
 
     assert np.isnan(metrics["val_loss"]) and metrics["val_ic_n"] == 0
+
+
+def test_sweep_yaml_slippage_reaches_the_fills(tmp_path):
+    """Regression (M4): the sweep read `execution_delay_bars` / `slippage_bps`
+    while its YAML said `execution_delay_k` / `slippage_pct`, so every sweep ran
+    with 5 bp whatever it said. Now the YAML's ExecutionSpec builds the venue:
+    a different slippage gives a different fill price and its own run_id."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    import yaml
+    from nets.spec import SweepSpec
+    from nets.training.sweep_runner import run_parameter_sweep
+    from quant_core.enums import OrderSide
+    from quant_core.models import OrderRequest
+    from trading_bot.backtesting.engine import BacktestEngine
+
+    base = yaml.safe_load(
+        open("specs/train/BTCUSDT/sweep/lstm_num_layers.yaml", encoding="utf-8")
+    )
+    base["imports"] = [i for i in base["imports"] if "execution" not in i]
+    base["sweep_values"] = [1]
+
+    def fill_and_run_id(fraction):
+        raw = dict(
+            base,
+            execution={
+                "delay_bars": 1,
+                "slippage": {"kind": "flat", "fraction": fraction},
+                "commission": {"kind": "fraction_of_value", "fraction": 0.0},
+            },
+        )
+        path = tmp_path / f"sweep_{fraction}.yaml"
+        path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+        seen = {}
+
+        def fake_engine(pipeline, **kwargs):
+            # One bar to place a buy, the next bar to fill it, through the venue
+            venue = pipeline.execution.handler
+            from test_sim_venue import tick  # the venue tests' bar fixture
+
+            venue.on_tick(tick(0, 100.0, 100.0))
+            order_id = venue.execute_order(
+                OrderRequest(
+                    instrument_id="GGAL", side=OrderSide.BUY, quantity=1.0, price=100.0
+                )
+            ).order_id
+            venue.on_tick(tick(1, 100.0, 100.0))
+            seen["price"] = venue.get_order_status(order_id).avg_price
+
+            def run(run_id, **_):
+                seen["run_id"] = run_id
+                return SimpleNamespace(
+                    final_equity=1.0,
+                    initial_equity=1.0,
+                    total_trades=0,
+                    record=SimpleNamespace(fills=[]),
+                    sharpe_ratio=0.0,
+                    max_drawdown_pct=0.0,
+                )
+
+            engine = MagicMock(spec=BacktestEngine)
+            engine.run.side_effect = run
+            return engine
+
+        model = MagicMock(model_id="model_123", dataset_id="ds_1", onnx_path="x.onnx")
+        model.instrument_id, model.interval = "GGAL", "30m"
+        with (
+            patch("nets.training.sweep_runner.train_and_register_candidate") as train,
+            patch("nets.training.sweep_runner.ModelRepository") as repo,
+            patch("nets.training.sweep_runner.SessionLocal"),
+            patch("nets.training.sweep_runner.CacheSessionLocal"),
+            patch("nets.training.sweep_runner.ONNXPredictor"),
+            patch("nets.training.sweep_runner.NetsStrategy") as strategy,
+            patch("nets.training.sweep_runner.SQLBacktestDataReader"),
+            patch("nets.training.sweep_runner.BacktestEngine", side_effect=fake_engine),
+        ):
+            train.return_value = MagicMock(
+                model_id="model_123", val_ic=0.1, val_loss=0.5
+            )
+            strategy.return_value.name = "nets_lstm"
+            repo.return_value.get_model.return_value = model
+            run_parameter_sweep(SweepSpec.from_yaml(path), output_dir=None)
+        return seen["price"], seen["run_id"]
+
+    low, high = fill_and_run_id(0.001), fill_and_run_id(0.002)
+    assert low[0] == pytest.approx(100.1)
+    assert high[0] == pytest.approx(100.2)
+    assert low[1] != high[1]

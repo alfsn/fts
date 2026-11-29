@@ -193,10 +193,10 @@ def test_the_quote_currency_must_be_a_quant_core_currency():
     """The ledger replay only knows quant_core's Currency values, so anything
     else is refused up front rather than at the end of a backtest."""
     from pydantic import ValidationError
-    from trading_bot.core.spec_models import ExecutionRiskSpec
+    from trading_bot.core.spec_models import PortfolioSpec
 
     assert Portfolio(initial_balance=1.0, quote_currency="EUR").quote_currency == "EUR"
     with pytest.raises(ValueError):
         Portfolio(initial_balance=1.0, quote_currency="USDT")
     with pytest.raises(ValidationError):
-        ExecutionRiskSpec(quote_currency="USDT")
+        PortfolioSpec(quote_currency="USDT")

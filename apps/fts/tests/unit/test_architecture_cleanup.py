@@ -164,12 +164,12 @@ CACHE_MODULE = (
 )
 
 
-def _source_hits(pattern: str, roots=APP_SOURCES):
+def _source_hits(pattern: str, roots=APP_SOURCES, glob="*.py"):
     rx = re.compile(pattern)
     return [
         f"{p.relative_to(REPO)}:{i}"
         for root in roots
-        for p in root.rglob("*.py")
+        for p in root.rglob(glob)
         for i, line in enumerate(p.read_text().splitlines(), 1)
         if rx.search(line)
     ]
@@ -191,6 +191,51 @@ def test_ic_maths_only_in_quant_core():
     ``quant_core.analytics.forecast``, never in fts."""
     pattern = r"\bcorrcoef\b|spearmanr|pearsonr|\.corr\(|\.corrwith\("
     assert _source_hits(pattern, APP_SOURCES[:2]) == []  # trading_bot, plugins
+
+
+FTS = REPO / "apps" / "fts"
+
+
+def test_fills_come_from_the_execution_spec():
+    """M4: the old fill flags and simulator are gone (the sweep's ignored keys
+    included), and only the builder makes a SimVenue."""
+    old = (
+        r"execution_price_source|execution_delay_bars|execution_delay_k"
+        r"|slippage_bps|slippage_pct|SimulatedExecutionHandler|KBarExecuteDelay"
+    )
+    assert _source_hits(old, APP_SOURCES[:2]) == []
+    assert _source_hits(old, [FTS / "notebooks"], glob="*.ipynb") == []
+    builder = FTS / "src" / "trading_bot" / "execution" / "build.py"
+    makers = _source_hits(r"(?<!class )\bSimVenue\(", APP_SOURCES[:2])
+    assert makers == [m for m in makers if m.startswith(str(builder.relative_to(REPO)))]
+    assert len(makers) == 1
+
+
+def _fts_yamls():
+    return sorted(
+        p for p in list(FTS.glob("*.yaml")) + list((FTS / "specs").rglob("*.yaml"))
+    )
+
+
+def test_every_execution_yaml_is_an_execution_spec():
+    """M4: every `execution:` block in fts's YAMLs loads as an ExecutionSpec
+    (extra="forbid", so a misspelt key fails), and no YAML loads a simulated
+    venue by class path (it would bypass the builder)."""
+    import yaml
+    from trading_bot.execution.spec import ExecutionSpec
+
+    checked = 0
+    for path in _fts_yamls():
+        text = path.read_text()
+        venue_by_path = re.search(
+            r"class_path:.*(SimVenue|sim_venue|simulated_handler)", text
+        )
+        assert venue_by_path is None, path
+        raw = yaml.safe_load(text) or {}
+        if "execution" in raw:
+            ExecutionSpec(**raw["execution"])
+            checked += 1
+    assert checked >= 2  # nets_task.yaml and the default execution component
 
 
 def test_run_reset_drops_only_run_tables(tmp_path):

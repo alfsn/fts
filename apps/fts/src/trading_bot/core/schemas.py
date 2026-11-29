@@ -261,6 +261,11 @@ class BacktestRunCatalogItem(BaseModel):
     deployment_id: Optional[str] = Field(
         None, description="Deployment (M3): code + model + settings."
     )
+    fill_rule: Optional[str] = Field(
+        None,
+        description="How a simulated run filled (M4), e.g. 'next_bar_open +1 bar'; "
+        "None for a real venue.",
+    )
     hyperparameters: Dict = Field(
         default_factory=dict, description="Linked model hyperparameters."
     )

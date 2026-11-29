@@ -7,6 +7,10 @@ from nets.spec import HParamStudySpec
 from trading_bot.backtesting.spec import BacktestSpec
 from trading_bot.core.spec_base import PROJECT_ROOT
 
+EXECUTION_COMPONENT = (
+    PROJECT_ROOT / "specs/components/execution/default_paper_execution.yaml"
+)
+
 
 def test_backtest_spec_loading(tmp_path):
     yaml_content = """
@@ -19,8 +23,11 @@ dates:
   end_date: "2026-06-21T00:00:00+00:00"
 
 execution:
-  execution_delay_k: 1
-  slippage_pct: 0.001
+  delay_bars: 1
+  slippage: {kind: flat, fraction: 0.001}
+  commission: {kind: fraction_of_value, fraction: 0.001}
+
+portfolio:
   initial_balance: 10000.0
   position_size_pct: 0.10
 
@@ -45,10 +52,11 @@ output_dir: "../runs/reports"
     assert spec.market.instrument_id == "BTC/USDT"
     assert spec.model_type == "lstm"
     assert spec.market.interval == "30m"
-    assert spec.execution.execution_delay_k == 1
-    assert spec.execution.slippage_pct == 0.001
-    assert spec.execution.initial_balance == 10000.0
-    assert spec.execution.position_size_pct == 0.10
+    assert spec.execution.delay_bars == 1
+    assert spec.execution.fill_price.kind == "next_bar_open"
+    assert spec.execution.slippage.fraction == 0.001
+    assert spec.portfolio.initial_balance == 10000.0
+    assert spec.portfolio.position_size_pct == 0.10
     assert spec.classifier.classifier_k == 0.03
     assert spec.run_id == "test_backtest_lstm"
     assert isinstance(spec.dates.start_date, datetime)
@@ -115,7 +123,7 @@ def test_modular_spec_imports_and_overrides(tmp_path):
     # Top level spec overriding instrument_id but inheriting interval
     main_spec = tmp_path / "main_spec.yaml"
     main_spec.write_text(
-        f"imports:\n  - '{market_comp}'\nmarket:\n  instrument_id: 'SOL/USDT'\nmodel_type: 'cnn'\n",
+        f"imports:\n  - '{market_comp}'\n  - '{EXECUTION_COMPONENT}'\nmarket:\n  instrument_id: 'SOL/USDT'\nmodel_type: 'cnn'\n",
         encoding="utf-8",
     )
 
@@ -152,7 +160,7 @@ def test_repo_specs_loading():
     assert bt_spec.market.instrument_id == "BTC/USDT"
     assert bt_spec.market.interval == "30m"
     assert bt_spec.model_type == "lstm"
-    assert bt_spec.execution.execution_delay_k == 1
+    assert bt_spec.execution.delay_bars == 1
 
     # Verify canonical training spec load
     train_path = PROJECT_ROOT / "specs/train/BTCUSDT/lstm_hparam_ohlcv.yaml"
@@ -164,8 +172,9 @@ def test_repo_specs_loading():
 
 
 def test_backtest_spec_run_id_field():
-    spec1 = BacktestSpec()
+    execution = BacktestSpec.from_yaml(EXECUTION_COMPONENT).execution
+    spec1 = BacktestSpec(execution=execution)
     assert spec1.run_id is None
 
-    spec_override = BacktestSpec(run_id="custom_id_123")
+    spec_override = BacktestSpec(execution=execution, run_id="custom_id_123")
     assert spec_override.run_id == "custom_id_123"

@@ -68,7 +68,7 @@ def trade_win_rate(trade_records: Iterable[Fill]) -> float:
     for t in sorted(trade_records, key=lambda t: t.fill_timestamp):
         sign = 1.0 if t.side == OrderSide.BUY else -1.0
         fills_by_book[(t.instrument_id, t.outcome)].append(
-            (sign * t.quantity, t.fill_price)
+            (sign * t.quantity, t.fill_price, t.fees)
         )
     pnls = [p for fills in fills_by_book.values() for p in round_trip_pnls(fills)]
     return compute_win_rate(pnls)

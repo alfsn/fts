@@ -2,7 +2,14 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
-from quant_core.enums import AssetType, Geography, OrderSide, OrderStatus
+from quant_core.enums import (
+    AssetType,
+    Geography,
+    OrderSide,
+    OrderStatus,
+    TransactionType,
+)
+from quant_core.fills import FlatPriceSlip, FractionOfValueCommission
 from quant_core.models import ExecutionResult, OrderRequest, TradFiDetails
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -10,6 +17,7 @@ from trading_bot.backtesting.abc import BaseBacktestDataReader
 from trading_bot.backtesting.engine import BacktestEngine
 from trading_bot.backtesting.results import BacktestResult
 from trading_bot.core.database import ResearchBase
+from trading_bot.core.performance import trade_win_rate
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.core.schemas import (
     BarData,
@@ -17,6 +25,8 @@ from trading_bot.core.schemas import (
     Instrument,
     MarketData,
 )
+from trading_bot.execution.build import build_sim_venue
+from trading_bot.execution.spec import ExecutionSpec
 from trading_bot.risk_management.portfolio import Portfolio
 from trading_bot.runs import (
     EquityPoint,
@@ -29,6 +39,8 @@ from trading_bot.runs import (
     SqlRunRecorder,
     delete_run,
 )
+from trading_bot.runs.integrity import to_transactions
+from trading_bot.runs.store import load_record
 from trading_bot.runs.tables import (
     RUN_TABLES,
     BacktestEquityLog,
@@ -39,6 +51,8 @@ from trading_bot.runs.tables import (
 )
 
 # tests/unit/test_backtest_engine.py
+
+_TRADES = (TransactionType.BUY, TransactionType.SELL)
 
 
 @pytest.fixture(scope="function")
@@ -116,7 +130,7 @@ def create_mock_tick(
     )
 
 
-def _fill(pipeline, db, ts, side, quantity, price, order_id):
+def _fill(pipeline, db, ts, side, quantity, price, order_id, fees=0.0):
     """Trade the way ExecutionEngine does: the Portfolio applies the fill and
     the run's recorder saves exactly that fill, at the bar time."""
     order = OrderRequest(
@@ -130,6 +144,7 @@ def _fill(pipeline, db, ts, side, quantity, price, order_id):
         status=OrderStatus.FILLED,
         filled_quantity=quantity,
         avg_price=price,
+        fees=fees,
         timestamp=ts,
     )
     pipeline.portfolio.add_open_order(order_id, order)
@@ -147,6 +162,54 @@ def _pipeline(portfolio, instrument_id, strategy_name="test_strat"):
     pipeline.execution = MagicMock()
     pipeline.instrument_id = instrument_id
     return pipeline
+
+
+def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
+    sql_db_session: Session,
+):
+    """M4: fees leave cash on both sides, the saved fills replay with them, the
+    only cash flow is the deposit, and the run card holds the ExecutionSpec."""
+    spec = ExecutionSpec(
+        delay_bars=1,
+        slippage=FlatPriceSlip(fraction=0.0),
+        commission=FractionOfValueCommission(fraction=0.001),
+    )
+    portfolio = Portfolio(initial_balance=10000.0)
+    pipeline = _pipeline(portfolio, "AAPL")
+    pipeline.execution.handler = build_sim_venue(spec)
+    t0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    ticks = [create_mock_tick(t0 + timedelta(days=i), "AAPL", 100.0) for i in range(2)]
+
+    def round_trip(db, ingestion_output):
+        side = OrderSide.BUY if ingestion_output.timestamp == t0 else OrderSide.SELL
+        _fill(
+            pipeline,
+            db,
+            ingestion_output.timestamp,
+            side,
+            10.0,
+            100.0,
+            side.value,
+            fees=1.0,
+        )
+
+    pipeline.execute_single_tick.side_effect = round_trip
+    BacktestEngine(
+        pipeline=pipeline,
+        data_reader=DummyDataReader(instrument_id="AAPL", ticks=ticks),
+        db=sql_db_session,
+        instrument_id="AAPL",
+    ).run(
+        run_id="m4_fees"
+    )  # raises if the fills don't replay to the Portfolio
+
+    assert portfolio.cash_balance == pytest.approx(10000.0 - 2.0)
+    record = load_record(sql_db_session, "m4_fees", predictions=False)
+    assert [f.fees for f in record.fills] == [1.0, 1.0]
+    lines = to_transactions(record, "USD")
+    assert [t.type for t in lines if t.type not in _TRADES] == [TransactionType.DEPOSIT]
+    assert trade_win_rate(record.fills) == 0.0  # flat price, 2.00 of fees: a loss
+    assert record.header.execution == spec.model_dump(mode="json")
 
 
 def test_backtest_result_metrics_calculation():

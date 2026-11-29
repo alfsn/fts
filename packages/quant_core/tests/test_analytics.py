@@ -246,6 +246,13 @@ def test_round_trips_fifo_long_and_short():
     assert round_trip_pnls(fills) == pytest.approx([0.0, 5.0])
 
 
+def test_round_trip_is_net_of_fees():
+    # +0.50 gross, 1.00 to open and 1.00 to close: a loss
+    pnls = round_trip_pnls([(10, 10.00, 1.0), (-10, 10.05, 1.0)])
+    assert pnls == pytest.approx([-1.5])
+    assert compute_win_rate(pnls) == 0.0
+
+
 def test_open_fills_are_not_wins():
     assert round_trip_pnls([(1, 10), (2, 11)]) == []
     assert np.isnan(compute_win_rate([]))

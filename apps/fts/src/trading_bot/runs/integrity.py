@@ -30,7 +30,8 @@ def position_key(instrument_id: str, outcome) -> str:
 
 def to_transactions(record: RunRecord, currency: str) -> List[Transaction]:
     """The run as ledger lines: the initial cash as one deposit, then one
-    buy or sell per fill (keyed like the Portfolio, so outcomes never merge).
+    buy or sell per fill (keyed like the Portfolio, so outcomes never merge),
+    with its commission as the line's fees (a cost, never a cash flow).
 
     A run without fills has no ledger lines: there is nothing to replay."""
     ccy = Currency(currency)  # the Portfolio only accepts Currency values
@@ -68,6 +69,7 @@ def to_transactions(record: RunRecord, currency: str) -> List[Transaction]:
                 instrument_id=position_key(f.instrument_id, f.outcome),
                 quantity=f.quantity,
                 price=f.fill_price,
+                fees=f.fees,
             )
         )
     return lines

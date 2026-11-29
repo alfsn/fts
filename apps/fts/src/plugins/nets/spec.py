@@ -6,11 +6,12 @@ from pydantic import Field
 from trading_bot.core.spec_base import BaseComposableSpec
 from trading_bot.core.spec_models import (
     DateRangeSpec,
-    ExecutionRiskSpec,
     FeatureSetSpec,
     MarketSpec,
     OptunaStudySpec,
+    PortfolioSpec,
 )
+from trading_bot.execution.spec import ExecutionSpec
 
 
 class HParamStudySpec(BaseComposableSpec):
@@ -54,7 +55,8 @@ class SweepSpec(BaseComposableSpec):
     features: FeatureSetSpec = Field(default_factory=FeatureSetSpec)
     train_dates: DateRangeSpec = Field(default_factory=DateRangeSpec)
     test_dates: DateRangeSpec = Field(default_factory=DateRangeSpec)
-    execution: ExecutionRiskSpec = Field(default_factory=ExecutionRiskSpec)
+    execution: ExecutionSpec
+    portfolio: PortfolioSpec = Field(default_factory=PortfolioSpec)
 
     base_model_params: Dict[str, Any] = Field(
         default_factory=dict, description="Fixed non-swept model hyperparameters"

@@ -9,7 +9,6 @@ canceling, and monitoring orders on a specific exchange.
 """
 
 from abc import ABC, abstractmethod
-from typing import Mapping
 
 from ..core.schemas import ExecutionResult, OrderRequest
 
@@ -84,51 +83,5 @@ class BaseExecutionHandler(ABC):
         :param order_id: The unique identifier of the order.
         :return: An ExecutionResult object populated with the
                  latest status (e.g., OPEN, FILLED, FAILED).
-        """
-        pass
-
-    @abstractmethod
-    def get_account_balances(self) -> Mapping[str, float]:
-        """
-        Fetches the bot's wallet balances from the exchange/blockchain.
-
-        This is crucial for the Risk Manager to know the total and
-        available capital, as well as the gas token balance.
-
-        :return: A mapping containing key balances, e.g.,
-                 {'USD': 5000.0, 'EUR': 1000.0, 'AAPL': 10, 'BTC': 0.5}
-        """
-        pass
-
-
-class ExecuteDelay(ABC):
-    """
-    Abstract Base Class for determining trade execution delays.
-    """
-
-    @abstractmethod
-    def calculate_execution_tick(self, current_tick_index: int) -> int:
-        """
-        Determines the target tick/bar index at which an order should execute.
-
-        :param current_tick_index: The tick index when the signal is generated.
-        :return: The target tick index when the order should be executed.
-        """
-        pass
-
-
-class PriceSlip(ABC):
-    """
-    Abstract Base Class for applying slippage and execution price penalties.
-    """
-
-    @abstractmethod
-    def apply_slippage(self, order: OrderRequest, base_price: float) -> float:
-        """
-        Calculates the execution price after applying slippage/fees.
-
-        :param order: The original OrderRequest.
-        :param base_price: The baseline price of the current execution bar.
-        :return: The adjusted average fill price.
         """
         pass

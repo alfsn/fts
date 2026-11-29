@@ -16,6 +16,7 @@ def _fill(minute, side, qty, price, instrument="AAPL", outcome=None):
         fill_price=price,
         instrument_id=instrument,
         outcome=outcome,
+        fees=0.0,
     )
 
 

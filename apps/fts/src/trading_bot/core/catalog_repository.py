@@ -196,6 +196,7 @@ class BacktestCatalogRepository:
                     model_id=record.model_id,
                     strategy_line_id=header.strategy_line_id,
                     deployment_id=record.deployment_id,
+                    fill_rule=_fill_rule(header.execution),
                     hyperparameters=(
                         model.hyperparameters
                         if model is not None and isinstance(model.hyperparameters, dict)
@@ -398,3 +399,10 @@ class CatalogQueryService:
             "equity_log_ticks": runs["equity_log_ticks"],
             "prediction_logs": runs["prediction_logs"],
         }
+
+
+def _fill_rule(execution: Optional[dict]) -> Optional[str]:
+    """A short label of a run's fill rules (the card's ExecutionSpec, M4)."""
+    if not execution:
+        return None
+    return f"{execution['fill_price']['kind']} +{execution['delay_bars']} bar"

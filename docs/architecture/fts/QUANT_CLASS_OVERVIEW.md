@@ -19,7 +19,7 @@ graph TD
         G -->|Engineered Features| H[ONNXPredictor & Classifier]
         H -->|ML Predictions & Signals| I[NetsStrategy / StrategyEngine]
         I -->|Target Positions| J[Portfolio & RiskManager]
-        J -->|Validated Orders| K[ExecutionEngine & Slippage Handler]
+        J -->|Validated Orders| K[ExecutionEngine & SimVenue]
         K -->|Fills & Cash Updates| F
         K -->|Logs & Metric Metrics| L[BacktestVisualizer & Exporter]
     end
@@ -109,17 +109,13 @@ graph TD
 
 ## 6. Quant Domain 5: Execution Simulation & Market Impact
 
-### [KBarExecuteDelay](file:///home/alfred/github/fts/src/trading_bot/execution/delay.py)
-* **Used in:** [`03_custom_backtest.ipynb`](file:///home/alfred/github/fts/notebooks/03_custom_backtest.ipynb)
-* **Quant Business Logic:** Simulates execution latency. Delays order fill matching by $K$ bars (e.g., signal generated at Bar $N$ close is filled at Bar $N+1$ open), preventing look-ahead bias and modeling realistic execution lag.
+### [ExecutionSpec](file:///home/alfred/github/fts/apps/fts/src/trading_bot/execution/spec.py) & [`quant_core.fills`](file:///home/alfred/github/fts/packages/quant_core/src/quant_core/fills.py)
+* **Used in:** task YAMLs (`execution:`), `BacktestSpec` / `SweepSpec`, [`03_custom_backtest.ipynb`](file:///home/alfred/github/fts/notebooks/03_custom_backtest.ipynb)
+* **Quant Business Logic:** How a simulated order fills (M4). A signal on bar $N$ fills on bar $N + $ `delay_bars` (at least 1) at `fill_price` of that bar (`next_bar_open`, the default, or `next_bar_close`), made worse by `slippage` (`flat`: a fraction against the trader on both sides), and pays `commission` (`per_share`, IBKR fixed pricing, or `fraction_of_value`). The rules live in `quant_core.fills`, so the analyser's what-if can reuse them. Rates are fractions (0.001 = 0.1%), and the spec is saved on the run card (`runs.execution`).
 
-### [FlatPriceSlip](file:///home/alfred/github/fts/src/trading_bot/execution/slippage.py)
-* **Used in:** [`03_custom_backtest.ipynb`](file:///home/alfred/github/fts/notebooks/03_custom_backtest.ipynb)
-* **Quant Business Logic:** Slippage model simulating market impact and bid-ask spread costs by applying fixed or ratio-based price adjustments to order fill prices.
-
-### [SimulatedExecutionHandler](file:///home/alfred/github/fts/src/trading_bot/execution/handlers/simulated_handler.py) & [ExecutionEngine](file:///home/alfred/github/fts/src/trading_bot/execution/engine.py)
-* **Used in:** [`03_custom_backtest.ipynb`](file:///home/alfred/github/fts/notebooks/03_custom_backtest.ipynb)
-* **Quant Business Logic:** Virtual exchange matching engine. Receives validated orders, applies delay and slippage rules, calculates transaction fees/commissions, and returns execution fill notifications. The `ExecutionEngine` saves orders and each fill the Portfolio applies through its `RunRecorder`.
+### [SimVenue](file:///home/alfred/github/fts/apps/fts/src/trading_bot/execution/sim_venue.py) & [ExecutionEngine](file:///home/alfred/github/fts/src/trading_bot/execution/engine.py)
+* **Used in:** the runner, `BacktestEngine` pipelines, the sweep runner, [`03_custom_backtest.ipynb`](file:///home/alfred/github/fts/notebooks/03_custom_backtest.ipynb)
+* **Quant Business Logic:** The simulated venue, made only by `trading_bot.execution.build.build_sim_venue(spec)`. It queues orders, fills them as the `ExecutionSpec` says, and reports the commission as `ExecutionResult.fees`. It holds no cash: the Portfolio takes the fees out of cash (a cost, not a cash flow), and the `ExecutionEngine` saves orders and each fill, fees included, through its `RunRecorder`.
 
 ---
 

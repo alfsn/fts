@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from ..backtesting.abc import BaseBacktestDataReader
 from ..core.loop import HistoricalReplayLoop
 from ..core.pipeline import TradingPipeline
+from ..execution.sim_venue import SimVenue
 from ..runs import (
     EquityPoint,
     RunHeader,
@@ -60,6 +61,14 @@ class BacktestEngine:
         )
         self.model_id = model_id
 
+    def _execution_record(self) -> Optional[Dict[str, Any]]:
+        """The fill rules for the run card: the venue's spec when simulated."""
+        execution = getattr(self.pipeline, "execution", None)
+        venue = getattr(execution, "handler", None)
+        if isinstance(venue, SimVenue):
+            return venue.spec.model_dump(mode="json")
+        return None
+
     def run(
         self, run_id: Optional[str] = None, clear_previous_run: bool = False
     ) -> BacktestResult:
@@ -104,6 +113,7 @@ class BacktestEngine:
                 strategy_name=strategy_name,
                 instrument_id=self.instrument_id,
                 initial_cash=portfolio.cash_balance,
+                execution=self._execution_record(),
             ),
         )
 

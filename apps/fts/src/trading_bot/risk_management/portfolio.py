@@ -140,11 +140,12 @@ class Portfolio:
         # Signed size: positive for BUY, negative for SELL
         trade_delta = trade_size if order.side == OrderSide.BUY else -trade_size
 
-        # Adjust cash balance based on trade
+        # Adjust cash balance based on trade. The commission is a cost on
+        # either side, never a cash flow (it stays in the return).
         if order.side == OrderSide.BUY:
-            self._cash_balance -= fill_cost
+            self._cash_balance -= fill_cost + result.fees
         else:  # SELL
-            self._cash_balance += fill_cost
+            self._cash_balance += fill_cost - result.fees
 
         if pos is None:  # Opening a new position
             pos = Position(

@@ -248,6 +248,9 @@ class ExecutionResult(BaseModel):
     status: OrderStatus
     filled_quantity: float = Field(..., ge=0)
     avg_price: float = Field(..., ge=0)
+    # Commission on the filled quantity, in the quote currency: a cost, not a
+    # cash flow. 0.0 for a venue that reports none.
+    fees: float = Field(0.0, ge=0)
     timestamp: datetime
     order_type: OrderType = Field(OrderType.LIMIT)
 
