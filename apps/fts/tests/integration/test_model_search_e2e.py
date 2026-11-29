@@ -6,6 +6,7 @@ import yaml
 from nets.training.hparam_search import run_hparam_search
 from quant_core.enums import AssetType, BarType, Geography
 from quant_core.models import Instrument, TradFiDetails
+from quant_core.price_points import TargetSpec
 from quant_data.db.repositories import MarketDataRepository
 from trading_bot.config import settings
 from trading_bot.core.database import ResearchBase, create_db_session, init_db
@@ -127,6 +128,7 @@ def test_hparam_search_and_promotion_integration(temp_db_and_config, tmp_path):
         assert m.instrument_id == "BTC_USD"
         assert m.interval == "1h"
         assert m.horizon == 1
+        assert m.target == "open[t+1]→open[t+2]"
         assert os.path.exists(m.onnx_path)
 
     # Let's promote the best candidate
@@ -136,7 +138,10 @@ def test_hparam_search_and_promotion_integration(temp_db_and_config, tmp_path):
 
     # Retrieve production model
     prod = model_repo.get_production_model(
-        model_type="lstm", instrument_id="BTC_USD", interval="1h", horizon=1
+        model_type="lstm",
+        instrument_id="BTC_USD",
+        interval="1h",
+        target=TargetSpec.fill_to_fill(1),
     )
     assert prod is not None
     assert prod.model_id == best_candidate.model_id

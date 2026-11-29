@@ -35,6 +35,9 @@ class RunHeader(_Record):
     # plugin's {kind, class_path} (never its params). A plain dict, so
     # ``runs`` never imports ``execution``.
     venue: Optional[Dict[str, Any]] = None
+    # The model's target against the venue's fill (T1,
+    # ``trading_bot.modeling.targets.check_target_fill``)
+    target_check: Optional[Dict[str, Any]] = None
 
 
 class RunMarket(_Record):

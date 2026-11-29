@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, Field
+from quant_core.price_points import TargetSpec
 
 
 class LookaheadViolationError(ValueError):
@@ -23,11 +24,18 @@ class ONNXModelMetadata(BaseModel):
     lookback_period: int = Field(
         ..., description="The lookback period used for features"
     )
-    horizon: int = Field(..., description="Forecasting target horizon")
+    target: TargetSpec = Field(
+        ..., description="What the model predicts (T1); required, no default"
+    )
     val_ratio: float = Field(..., description="Validation split ratio")
     feature_pipeline: Optional[str] = Field(
         None, description="Serialized FeaturePipeline configuration JSON"
     )
+
+    @property
+    def horizon(self) -> int:
+        """Bars between the target's entry and exit."""
+        return self.target.horizon
 
     def to_custom_metadata(self) -> dict[str, str]:
         """Converts class attributes to string dictionary for ONNX serialization."""
@@ -35,7 +43,7 @@ class ONNXModelMetadata(BaseModel):
             "train_start_date": self.train_start_date.isoformat(),
             "train_end_date": self.train_end_date.isoformat(),
             "lookback_period": str(self.lookback_period),
-            "horizon": str(self.horizon),
+            "target": self.target.model_dump_json(),
             "val_ratio": str(self.val_ratio),
         }
         if self.feature_pipeline is not None:
@@ -51,7 +59,7 @@ class ONNXModelMetadata(BaseModel):
             "train_start_date",
             "train_end_date",
             "lookback_period",
-            "horizon",
+            "target",
             "val_ratio",
         ]
         for key in required_keys:
@@ -63,7 +71,7 @@ class ONNXModelMetadata(BaseModel):
             ),
             train_end_date=datetime.fromisoformat(custom_metadata["train_end_date"]),
             lookback_period=int(custom_metadata["lookback_period"]),
-            horizon=int(custom_metadata["horizon"]),
+            target=TargetSpec.model_validate_json(custom_metadata["target"]),
             val_ratio=float(custom_metadata["val_ratio"]),
             feature_pipeline=custom_metadata.get("feature_pipeline"),
         )

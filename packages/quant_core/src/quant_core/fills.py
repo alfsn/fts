@@ -1,6 +1,7 @@
 """
-How a simulated order fills (M4): which price of the fill bar, how much worse
-than that price (slippage), and what the broker charges (commission).
+How a simulated order fills (M4): how much worse than the fill bar's price
+(slippage) and what the broker charges (commission). Which price of which bar
+is a ``quant_core.price_points.PricePoint`` (T1).
 
 Each rule is a small pydantic model with a ``kind`` field, so a YAML picks the
 class and its fields are validated. The unions below are what a spec field
@@ -14,37 +15,10 @@ from typing import Annotated, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field
 
 from .enums import OrderSide
-from .models import BarData
 
 
 class _Rule(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-# --- Fill price: which price of the fill bar ---------------------------------
-
-
-class NextBarOpen(_Rule):
-    """The fill bar's open: the first price after the signal (default, D5)."""
-
-    kind: Literal["next_bar_open"] = "next_bar_open"
-
-    def price(self, bar: BarData) -> float:
-        return bar.open
-
-
-class NextBarClose(_Rule):
-    """The fill bar's close."""
-
-    kind: Literal["next_bar_close"] = "next_bar_close"
-
-    def price(self, bar: BarData) -> float:
-        return bar.close
-
-
-FillPriceModel = Annotated[
-    Union[NextBarOpen, NextBarClose], Field(discriminator="kind")
-]
 
 
 # --- Slippage: how much worse than the base price ----------------------------

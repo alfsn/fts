@@ -34,6 +34,10 @@ if not shown:
     st.warning("No models match the parameter filters.")
     st.stop()
 
+st.caption(
+    "Compare Val IC only between models with the same target: an IC on close "
+    "to close and one on fill to fill score different moves."
+)
 st.dataframe(
     pd.DataFrame(
         [
@@ -42,7 +46,7 @@ st.dataframe(
                 "Type": m.model_type,
                 "Instrument": m.instrument_id,
                 "Interval": m.interval,
-                "Horizon": m.horizon,
+                "Target": m.target,
                 "Status": m.status,
                 "Val IC": (m.metrics or {}).get("val_ic"),
                 "IC SE": (m.metrics or {}).get("val_ic_se"),
@@ -67,7 +71,7 @@ if detail is None:
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Status", detail.status.upper())
 c2.metric("Type", detail.model_type)
-c3.metric("Instrument / horizon", f"{detail.instrument_id} (h={detail.horizon})")
+c3.metric("Instrument / target", f"{detail.instrument_id} · {detail.target}")
 c4.metric("ONNX file", "present" if detail.onnx_exists else "missing")
 
 if detail.status != "production":
@@ -75,7 +79,7 @@ if detail.status != "production":
         if catalog.model_repo.update_model_status(detail.model_id, "production"):
             st.toast(
                 "Promoted. The previous production model with the same "
-                "type, instrument, interval and horizon is now a candidate."
+                "type, instrument, interval and target is now a candidate."
             )
         else:
             st.error("Model not found.")

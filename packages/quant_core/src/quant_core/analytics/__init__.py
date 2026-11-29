@@ -2,6 +2,7 @@ from .benchmark import align_daily, compute_capture_ratios
 from .corporate_actions import (
     adjust,
     adjust_frame,
+    adjustment_factor,
     local_dates,
     net_of_withholding,
     split_factor,
@@ -47,6 +48,7 @@ from .returns import (
     window_bound,
     years_between,
 )
+from .targets import target_returns
 from .trades import compute_win_rate, round_trip_pnls
 from .volatility import (
     EWMA_SEED_OBS,

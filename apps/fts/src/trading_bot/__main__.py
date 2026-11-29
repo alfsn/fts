@@ -18,6 +18,7 @@ from trading_bot.data_ingestion.engine import DataIngestionEngine
 from trading_bot.deployment import DeploymentError, GitCodeVersion, deployment_ids
 from trading_bot.execution.build import build_venue
 from trading_bot.execution.engine import ExecutionEngine
+from trading_bot.modeling.targets import TargetMismatchError, check_run_targets
 from trading_bot.monitoring.logger import setup_logging
 from trading_bot.monitoring.prediction_logger import DatabasePredictionLogger
 from trading_bot.risk_management.manager import RiskManager
@@ -168,6 +169,18 @@ def main() -> None:
                 )
                 sys.exit(1)
 
+        # The model must learn what its trades capture (T1): refuse a target
+        # that doesn't start at the venue's fill unless the YAML allows it
+        try:
+            target_check = check_run_targets(
+                strategies,
+                execution_handler.fill,
+                task_config.allow_target_mismatch,
+            )
+        except TargetMismatchError as e:
+            logger.critical(f"CRITICAL CONFIG ERROR: {e}")
+            sys.exit(1)
+
         # Uncommitted code can't be traced back to a commit: never trade it
         if ids.code.dirty and not getattr(execution_handler, "is_simulated", False):
             logger.critical(
@@ -192,6 +205,7 @@ def main() -> None:
                 commit=ids.code.commit,
                 dirty=ids.code.dirty,
                 venue=execution_handler.venue_record(),
+                target_check=target_check,
             ),
         )
         recorder.add_segment(

@@ -50,19 +50,18 @@ DETAILS = Instrument(
 )
 
 
-def venue(delay_bars=1, slippage=0.0, commission=0.0, fill_price=None):
-    spec = dict(
-        kind="simulated",
-        delay_bars=delay_bars,
-        slippage=FlatPriceSlip(fraction=slippage),
-        commission=FractionOfValueCommission(fraction=commission),
+def venue(offset=1, slippage=0.0, commission=0.0, field="open"):
+    return build_venue(
+        SimVenueSpec(
+            kind="simulated",
+            fill={"field": field, "offset": offset},
+            slippage=FlatPriceSlip(fraction=slippage),
+            commission=FractionOfValueCommission(fraction=commission),
+        )
     )
-    if fill_price:
-        spec["fill_price"] = {"kind": fill_price}
-    return build_venue(SimVenueSpec(**spec))
 
 
-def tick(i, open_, close):
+def tick(i, open_, close, interval="5m"):
     bar = BarData(
         timestamp=T0 + timedelta(minutes=5 * i),
         open=open_,
@@ -71,6 +70,7 @@ def tick(i, open_, close):
         close=close,
         volume=100.0,
         bar_type=BarType.TIME,
+        interval=interval,
         ticks_count=5,
         dollar_volume=100.0 * close,
     )
@@ -94,12 +94,19 @@ def order(side=OrderSide.BUY, quantity=10.0):
     )
 
 
-def test_delay_must_be_at_least_one_bar():
-    # A same-bar fill would trade at the close the signal was computed from
+@pytest.mark.parametrize(
+    "fill",
+    [
+        {"field": "close", "offset": 0},  # the close the signal was computed from
+        {"field": "high", "offset": 1},  # no known time inside the bar
+        {"field": "open", "offset": 0},
+    ],
+)
+def test_a_fill_is_an_open_or_close_at_least_one_bar_later(fill):
     with pytest.raises(ValidationError):
         SimVenueSpec(
             kind="simulated",
-            delay_bars=0,
+            fill=fill,
             slippage=FlatPriceSlip(fraction=0.0),
             commission=FractionOfValueCommission(fraction=0.0),
         )
@@ -145,40 +152,50 @@ def test_a_plugin_venue_is_loaded_and_its_params_stay_off_the_card():
 
 VENUE_YAML = """
 kind: simulated
-delay_bars: 1
-fill_price: {{kind: {rule}}}
+fill: {{field: {field}, offset: 1}}
 slippage: {{kind: flat, fraction: 0.0}}
 commission: {{kind: fraction_of_value, fraction: 0.0}}
 """
 
 
 @pytest.mark.parametrize(
-    "rule, expected", [("next_bar_open", 100.0), ("next_bar_close", 104.0)]
+    "field, price, stamped",
+    [
+        ("open", 100.0, T0 + timedelta(minutes=5)),  # bar t+1's start
+        ("close", 104.0, T0 + timedelta(minutes=10)),  # bar t+1's end
+    ],
 )
-def test_yaml_fill_rule_picks_the_price_of_the_next_bar(rule, expected):
-    spec = SimVenueSpec(**yaml.safe_load(VENUE_YAML.format(rule=rule)))
+def test_yaml_fill_picks_and_stamps_the_price_of_the_next_bar(field, price, stamped):
+    spec = SimVenueSpec(**yaml.safe_load(VENUE_YAML.format(field=field)))
     sim = build_venue(spec)
     sim.on_tick(tick(0, 95.0, 97.0))  # the signal's bar t
     order_id = sim.execute_order(order()).order_id
     sim.on_tick(tick(1, 100.0, 104.0))  # bar t+1
     fill = sim.get_order_status(order_id)
     assert fill.status == OrderStatus.FILLED
-    assert fill.avg_price == expected
-    assert fill.timestamp == T0 + timedelta(minutes=5)
+    assert fill.avg_price == price
+    assert fill.timestamp == stamped
 
 
-def test_fill_price_defaults_to_next_bar_open():
+def test_a_close_fill_on_a_bar_without_interval_raises():
+    sim = venue(field="close")
+    order_id = sim.execute_order(order()).order_id
+    with pytest.raises(ValueError, match="interval"):
+        sim.on_tick(tick(1, 100.0, 104.0, interval=None))
+    assert sim.get_order_status(order_id).status == OrderStatus.OPEN
+
+
+def test_fill_defaults_to_next_bar_open():
     spec = SimVenueSpec(
         kind="simulated",
-        delay_bars=1,
         slippage=FlatPriceSlip(fraction=0.0),
         commission=FractionOfValueCommission(fraction=0.0),
     )
-    assert spec.fill_price.kind == "next_bar_open"
+    assert (spec.fill.field, spec.fill.offset) == ("open", 1)
 
 
-def test_delay_counts_bars():
-    sim = venue(delay_bars=2, fill_price="next_bar_close")
+def test_the_offset_counts_bars():
+    sim = venue(offset=2, field="close")
     order_id = sim.execute_order(order()).order_id
     sim.on_tick(tick(1, 95.0, 97.0))
     assert sim.get_order_status(order_id).status == OrderStatus.OPEN
@@ -204,14 +221,14 @@ def test_slippage_is_against_the_trader_and_commission_is_reported():
 
 
 def test_cancel_before_the_fill():
-    sim = venue(delay_bars=2)
+    sim = venue(offset=2)
     order_id = sim.execute_order(order()).order_id
     assert sim.cancel_order(order_id).status == OrderStatus.CANCELLED
     assert sim.get_order_status(order_id).status == OrderStatus.CANCELLED
 
 
 def test_execution_engine_integration():
-    handler = venue(delay_bars=1)
+    handler = venue()
     portfolio = MagicMock(spec=Portfolio)
     portfolio._open_orders = {}
     type(portfolio).open_orders = PropertyMock(

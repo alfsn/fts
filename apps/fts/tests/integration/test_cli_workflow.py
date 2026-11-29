@@ -199,7 +199,6 @@ def test_full_cli_workflow(isolated_cli_env):
         },
         "venue": {
             "kind": "simulated",
-            "delay_bars": 1,
             "slippage": {"kind": "flat", "fraction": 0.0},
             "commission": {"kind": "fraction_of_value", "fraction": 0.001},
         },

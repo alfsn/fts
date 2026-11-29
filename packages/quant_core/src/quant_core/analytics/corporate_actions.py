@@ -8,7 +8,8 @@ every other basis is derived on read. Two directions:
   adjustment so adapters can hand out raw data (Yahoo split-adjusts closes,
   volumes and dividend amounts).
 - ``adjust`` turns raw closes into split-adjusted or total-return series at
-  read time, CRSP-style.
+  read time, CRSP-style; ``adjustment_factor`` gives the factor itself, for
+  any price field (opens included).
 
 Dates are compared as **calendar dates in the exchange's local frame**: any
 time zone is dropped and the timestamp normalised before comparing. Adapters
@@ -97,37 +98,39 @@ def unadjust_dividends(
     return dividends * split_factor(dividends.index, actions)
 
 
-def adjust(
+def adjustment_factor(
     closes: pd.Series, actions: Sequence[CorporateAction], mode: PriceAdjustment
 ) -> pd.Series:
     """
-    Present raw closes of one instrument in the requested basis.
+    The factor that turns a raw price of each bar into the requested basis:
+    adjusted = raw x factor. It applies to any price of the bar (open, high,
+    low, close): an open on an ex-date is already ex-dividend, and that date's
+    factor leaves that dividend out.
 
-    SPLIT: raw / split factor. TOTAL_RETURN: split-adjust first, then
-    multiply every price before each dividend's ex-date by ``1 - D / P_prev``,
-    where ``D`` is the dividend in today's share units and ``P_prev`` the
-    split-adjusted close of the last session before the ex-date (what Yahoo's
-    ``Adj Close`` does). A dividend with no earlier close, or with an ex-date
-    after the last close (it would scale every price equally), changes nothing.
-    NaN closes stay NaN. ``D >= P_prev`` is a data error and raises.
+    SPLIT: 1 / split factor. TOTAL_RETURN: that, times ``1 - D / P_prev`` for
+    every price before each dividend's ex-date, where ``D`` is the dividend in
+    today's share units and ``P_prev`` the split-adjusted close of the last
+    session before the ex-date (what Yahoo's ``Adj Close`` does). A dividend
+    with no earlier close, or with an ex-date after the last close (it would
+    scale every price equally), changes nothing. ``D >= P_prev`` is a data
+    error and raises. The closes are only read for ``P_prev``.
     """
     actions = _one_instrument(actions)
     if mode is PriceAdjustment.RAW:
-        return closes.copy()
+        return pd.Series(1.0, index=closes.index)
 
-    factor = split_factor(closes.index, actions)
-    adjusted = closes / factor
+    factor = 1.0 / split_factor(closes.index, actions).to_numpy(dtype=float)
     if mode is PriceAdjustment.SPLIT:
-        return adjusted
+        return pd.Series(factor, index=closes.index)
 
     dates = local_dates(closes.index)
-    values = adjusted.to_numpy(dtype=float).copy()
+    split_adjusted = closes.to_numpy(dtype=float) * factor
     for dividend in sorted(_dividends(actions), key=local_ex_date):
         ex = local_ex_date(dividend)
         if ex > dates[-1]:
             continue
         before = dates < ex
-        earlier = values[before]
+        earlier = split_adjusted[before]
         earlier = earlier[~np.isnan(earlier)]
         if not len(earlier):
             continue
@@ -138,8 +141,24 @@ def adjust(
                 f"{dividend.instrument_id}: dividend {d} on {ex.date()} is not "
                 f"below the previous close {p_prev}."
             )
-        values[before] *= 1 - d / p_prev
-    return pd.Series(values, index=closes.index, name=closes.name)
+        scale = 1 - d / p_prev
+        factor[before] *= scale
+        split_adjusted[before] *= scale
+    return pd.Series(factor, index=closes.index)
+
+
+def adjust(
+    closes: pd.Series, actions: Sequence[CorporateAction], mode: PriceAdjustment
+) -> pd.Series:
+    """
+    Present raw closes of one instrument in the requested basis (SPLIT or
+    TOTAL_RETURN, see ``adjustment_factor``). NaN closes stay NaN.
+    """
+    if mode is PriceAdjustment.RAW:
+        return closes.copy()
+    adjusted = closes * adjustment_factor(closes, actions, mode)
+    adjusted.name = closes.name
+    return adjusted
 
 
 def adjust_frame(

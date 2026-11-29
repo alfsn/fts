@@ -17,7 +17,14 @@ test_dates:
   start_date: "2026-06-01T03:30:00+00:00"
   end_date: "2026-06-21T23:00:00+00:00"
 
-# Target Parameter Grid to Sweep
+# What the models predict (T1): fill to fill, h = 1 (the default), matching the
+# venue's fill {open, 1}. A target that doesn't start at the fill is refused
+# unless `allow_target_mismatch: true`.
+target:
+  entry: {field: open, offset: 1}
+  exit: {field: open, offset: 2}
+
+# Parameter Grid to Sweep
 sweep_param: "num_layers"
 sweep_values: [1, 2, 3, 4]
 
