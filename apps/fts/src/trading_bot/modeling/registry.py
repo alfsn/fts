@@ -49,7 +49,6 @@ def _load_plugins() -> None:
     global _plugins_loaded
     if _plugins_loaded:
         return
-    _plugins_loaded = True
     for ep in entry_points(group=ENTRY_POINT_GROUP):
         try:
             ep.load()
@@ -57,6 +56,9 @@ def _load_plugins() -> None:
             raise ImportError(
                 f"Trainer plugin '{ep.name}' ({ep.value}) failed to load: {e}"
             ) from e
+    # Set only after every plugin loaded, so a failed import is retried (and
+    # its real error shown) on the next lookup.
+    _plugins_loaded = True
 
 
 def trainer_types() -> List[str]:
