@@ -13,6 +13,7 @@ from trading_bot.core.spec_models import (
     PortfolioSpec,
 )
 from trading_bot.execution.spec import SimVenueSpec
+from trading_bot.modeling.targets import check_target_fill
 
 
 class HParamStudySpec(BaseComposableSpec):
@@ -89,3 +90,10 @@ class SweepSpec(BaseComposableSpec):
     base_train_params: Dict[str, Any] = Field(
         default_factory=dict, description="Fixed non-swept training parameters"
     )
+
+    @model_validator(mode="after")
+    def _target_matches_fill(self) -> "SweepSpec":
+        # Refuse a mismatch when the spec loads, not after the first model
+        # has trained and been registered.
+        check_target_fill(self.target, self.venue.fill, self.allow_target_mismatch)
+        return self
