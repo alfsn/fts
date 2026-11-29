@@ -191,10 +191,18 @@ exclude = '''
   | buck-out
   | build
   | dist
+  | worktrees
 )/
 '''
 
 [tool.isort]
 profile = "black"
+extend_skip = ["worktrees"]
+
+[tool.pytest.ini_options]
+norecursedirs = ["worktrees", ".*", "build", "dist", "*.egg", "venv", "_darcs", "node_modules"]
+
+[tool.mypy]
+exclude = ["^worktrees/"]
 
 [tool.uv]
