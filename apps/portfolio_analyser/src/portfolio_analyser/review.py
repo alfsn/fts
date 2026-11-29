@@ -148,7 +148,8 @@ class WhatIfSpec(RebalancePlan):
     start: date
     end: Optional[date] = None  # None: the last cached close
     benchmark: Benchmark = Field(default_factory=Benchmark)
-    risk_free_rate: Optional[float] = None  # annual fraction; None: daily ^IRX (USD)
+    # annual fraction (0.04, not 4); None: daily ^IRX (USD)
+    risk_free_rate: Optional[float] = Field(None, ge=-0.1, lt=1.0)
 
 
 @dataclass(frozen=True)
@@ -174,7 +175,11 @@ class WhatIf:
 def load_what_if(path: Union[str, Path]) -> WhatIfSpec:
     """A what-if spec from YAML; unknown fields are rejected."""
     with open(path, encoding="utf-8") as f:
-        return WhatIfSpec.model_validate(yaml.safe_load(f))
+        try:
+            data = yaml.safe_load(f)
+        except yaml.YAMLError as e:
+            raise ReviewError(f"Bad YAML: {e}") from e
+    return WhatIfSpec.model_validate(data)
 
 
 def load_portfolio(path: str) -> Portfolio:

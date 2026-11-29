@@ -72,11 +72,25 @@ def test_calendar_rule_is_due_once_per_period():
 
 def test_threshold_rule_counts_an_unheld_target_and_a_nan_weight():
     rule = ThresholdRebalance(max_deviation=0.05)
-    day = pd.Timestamp("2024-01-02")
+    day, last = pd.Timestamp("2024-01-03"), pd.Timestamp("2024-01-02")
     targets = {"A": 0.5, "B": 0.5}
-    assert not rule.due(day, None, {"A": 0.53, "B": 0.47}, targets)
-    assert rule.due(day, None, {"A": 0.5}, targets)  # B not held: weight 0
-    assert rule.due(day, None, {"A": float("nan"), "B": 0.5}, targets)
+    assert not rule.due(day, last, {"A": 0.53, "B": 0.47}, targets)
+    assert rule.due(day, last, {"A": 0.5}, targets)  # B not held: weight 0
+    assert rule.due(day, last, {"A": float("nan"), "B": 0.5}, targets)
+
+
+def test_threshold_rule_invests_on_the_first_session_even_inside_the_band():
+    plan = _plan({"A": 0.04, "B": 0.04}, rule=ThresholdRebalance(max_deviation=0.05))
+    sim = simulate(plan, _closes(A=10.0, B=10.0), {}, USD, 10_000)
+    assert sim.final_quantity == {"A": 40.0, "B": 40.0}
+
+
+def test_threshold_rule_skips_a_rebalance_whole_shares_cannot_close():
+    plan = _plan({"A": 0.5, "B": 0.5}, rule=ThresholdRebalance(max_deviation=0.05))
+    wobble = 100.0 + (-1.0) ** np.arange(len(DAYS))  # B stays inside its band
+    closes = _closes(A=600_000.0, B=wobble)  # one A costs more than the account
+    sim = simulate(plan, closes, {}, USD, 10_000)
+    assert sim.rebalance_days == [DAYS[0]] and sim.trades == 1
 
 
 def test_plan_rejects_leverage_shorts_and_unknown_fields():
@@ -227,3 +241,14 @@ def test_a_split_keeps_the_value_continuous_on_raw_closes():
     assert sim.final_quantity == {"A": 400.0}
     values = _replay(sim, closes, actions).values
     assert values.nunique() == 1  # no fake -75% day
+
+
+def test_buys_stay_whole_after_a_split_leaves_a_fraction_held():
+    split_day = pd.Timestamp("2024-01-10", tz="UTC")
+    a = np.where(DAYS < split_day, 100.0, 100.0 / 1.5)  # 3:2 on 01-10
+    b = np.where(DAYS < split_day, 100.0, 200.0)  # B doubles: Feb buys A
+    actions = {"A": [_action(CorporateActionType.SPLIT, 10, ratio=1.5)]}
+    sim = simulate(_plan({"A": 0.5, "B": 0.5}), _closes(A=a, B=b), actions, USD, 2_200)
+    buys = [t for t in sim.transactions if t.type is TransactionType.BUY]
+    assert any(t.instrument_id == "A" and t.date > split_day.date() for t in buys)
+    assert all(t.quantity == int(t.quantity) for t in buys)

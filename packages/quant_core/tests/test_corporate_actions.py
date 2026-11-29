@@ -284,3 +284,13 @@ def test_dividends_per_share_pay_on_the_first_session_from_the_ex_date():
 
     assert paid.loc["2024-06-10"] == pytest.approx(0.35)
     assert paid.drop(pd.Timestamp("2024-06-10")).eq(0.0).all()
+
+
+def test_a_dividend_going_ex_with_a_split_is_paid_on_the_new_shares():
+    days = pd.bdate_range("2024-06-03", "2024-06-14")
+    split = _split(datetime(2024, 6, 10), 4.0)
+    dividend = _dividend(datetime(2024, 6, 10), 0.25)  # per post-split share
+
+    paid = dividends_per_share(days, [split, dividend], withholding=0.0)
+
+    assert paid.loc["2024-06-10"] == pytest.approx(1.0)  # per share held on 06-07

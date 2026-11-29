@@ -2,6 +2,9 @@
 charts as `portfolio-analyser what-if` (A1). Drawing only: the simulation is
 `quant_core.rebalance`, called through `portfolio_analyser.review`."""
 
+from datetime import date
+from pathlib import Path
+
 import streamlit as st
 from portfolio_analyser import review
 from portfolio_analyser.visualization.plot_factory import (
@@ -15,7 +18,8 @@ ARGS_KEY = "what_if_args"
 
 
 @st.cache_data(show_spinner="Simulating (fills the price cache on first run)…")
-def _what_if(path, cache):
+def _what_if(path, cache, mtime, today):
+    # mtime: an edited spec runs again; today: `end: null` picks up new closes
     result = review.prepare_what_if(review.load_what_if(path), cache or None)
     figures = backward_analytics_figures(
         result.values,
@@ -46,7 +50,8 @@ if args is None:
     st.stop()
 
 try:
-    result, figures = _what_if(*args)
+    path, cache = args
+    result, figures = _what_if(path, cache, Path(path).stat().st_mtime, date.today())
 except (review.ReviewError, ValidationError, OSError, ValueError) as e:
     st.error(str(e))
     st.stop()

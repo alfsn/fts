@@ -1,7 +1,8 @@
 # What-if (A1): a hypothetical backtest of target weights, NOT a record.
 # `portfolio-analyser what-if --spec examples/what_if.yaml`
 # Weights are fractions (each > 0, summing to at most 1; the rest stays cash).
-# Every ticker trades in `currency`, the base currency.
+# Every ticker trades in `currency`, the base currency. Quote tickers YAML reads
+# as booleans: {"ON": 0.5}, not {ON: 0.5} (also YES, NO, Y, N, OFF).
 currency: USD
 initial_cash: 100000
 start: 2023-11-01

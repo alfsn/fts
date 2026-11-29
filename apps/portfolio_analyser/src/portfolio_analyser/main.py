@@ -289,7 +289,7 @@ def what_if(spec_path, db_url):
     console = Console()
     try:
         spec = review.load_what_if(spec_path)
-    except (OSError, ValidationError) as e:
+    except (OSError, ValidationError, review.ReviewError) as e:
         raise click.ClickException(f"Bad what-if spec {spec_path}: {e}")
     heading = what_if_heading(spec.weights, spec.rule)
     console.print(f"[bold blue]{heading}[/bold blue]")

@@ -220,13 +220,16 @@ def dividends_per_share(
     amount (as paid, per share at the time) net of ``withholding``, on its first
     session on or after the ex-date; 0.0 elsewhere. A holder receives
     ``shares at close t−1 × dividends_per_share[t]`` (the ex-date, not the pay
-    date, which vendors rarely give).
+    date, which vendors rarely give). A dividend going ex with a split is paid
+    per post-split share (as ``adjust`` reads it), so it is scaled by that
+    session's ``split_ratios`` into the previous close's shares.
     """
+    ratios = split_ratios(index, actions).to_numpy()
     amounts = np.zeros(len(index))
     for dividend in _dividends(
         net_of_withholding(_one_instrument(actions), withholding)
     ):
         position = _ex_position(index, dividend)
         if position is not None:
-            amounts[position] += dividend.amount
+            amounts[position] += dividend.amount * ratios[position]
     return pd.Series(amounts, index=index)

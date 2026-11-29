@@ -106,11 +106,11 @@ It starts with one deposit, buys **whole shares** at the close, rebalances back 
 |---|---|
 | `currency` | the base currency; **every ticker must trade in it** (one currency per what-if) |
 | `initial_cash`, `start`, `end` | the opening deposit and the window (`end: null` = the last cached close) |
-| `weights` | fractions, each > 0, summing to at most 1; the rest stays in cash (no leverage, no shorts) |
-| `rule` | `{kind: calendar, every: month \| quarter \| year}` (first session of each period) or `{kind: threshold, max_deviation: 0.05}` (whenever a weight drifts more than 5 points) |
+| `weights` | fractions, each > 0, summing to at most 1; the rest stays in cash (no leverage, no shorts). Quote a ticker YAML reads as a boolean: `"ON"`, `"YES"`, `"NO"`, `"Y"`, `"N"`, `"OFF"` |
+| `rule` | `{kind: calendar, every: month \| quarter \| year}` (first session of each period) or `{kind: threshold, max_deviation: 0.05}` (on the first session, then whenever a weight drifts more than 5 points; a rebalance that would not bring the weights closer to the band, e.g. because one share of a target costs too much, is skipped) |
 | `slippage`, `commission` | the same blocks as fts's `venue:` (`flat`; `per_share` = IBKR fixed, `fraction_of_value`) |
 | `withholding` | tax on dividends received, also applied to the benchmark (0.30 for a non-US holder) |
-| `benchmark`, `risk_free_rate` | as in `client-review` (`null` = daily ^IRX, USD only) |
+| `benchmark`, `risk_free_rate` | as in `client-review`; the rate is an annual fraction (`0.04`, not `4`; `null` = daily ^IRX, USD only) |
 
 - Trades fill at the rebalance day's close, made worse by the slippage. Sells come first, then the buys that cash can pay for, costs included.
 - If a ticker has no close on a rebalance day, the rebalance waits for the next session on which all of them trade (counted in a warning). The start moves to the first session on which every ticker has a close.

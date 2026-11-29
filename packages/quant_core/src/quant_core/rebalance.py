@@ -62,11 +62,22 @@ class CalendarRebalance(_Rule):
         freq = {"month": "M", "quarter": "Q", "year": "Y"}[self.every]
         return _naive(day).to_period(freq) != _naive(last).to_period(freq)
 
+    def improves(
+        self,
+        before: Mapping[str, float],
+        after: Mapping[str, float],
+        targets: Mapping[str, float],
+    ) -> bool:
+        return True  # a scheduled rebalance always runs
+
 
 class ThresholdRebalance(_Rule):
-    """Whenever a weight is more than ``max_deviation`` (a fraction: 0.05 =
-    5 points) away from its target. A target not held counts as weight 0; a
-    NaN weight (unpriced) counts as a deviation."""
+    """On the first session, then whenever a weight is more than
+    ``max_deviation`` (a fraction: 0.05 = 5 points) away from its target. A
+    target not held counts as weight 0; a NaN weight (unpriced) counts as a
+    deviation. A rebalance that would not bring the weights closer to the band
+    (``improves``: the total gap beyond it) is skipped, since whole shares
+    can leave a gap no trade closes."""
 
     kind: Literal["threshold"] = "threshold"
     max_deviation: float = Field(..., gt=0.0, lt=1.0)
@@ -78,11 +89,26 @@ class ThresholdRebalance(_Rule):
         weights: Mapping[str, float],
         targets: Mapping[str, float],
     ) -> bool:
-        for symbol in set(weights) | set(targets):
-            gap = weights.get(symbol, 0.0) - targets.get(symbol, 0.0)
-            if not abs(gap) <= self.max_deviation:
-                return True
-        return False
+        return last is None or not self._beyond_band(weights, targets) <= 0.0
+
+    def improves(
+        self,
+        before: Mapping[str, float],
+        after: Mapping[str, float],
+        targets: Mapping[str, float],
+    ) -> bool:
+        gain = self._beyond_band(before, targets) - self._beyond_band(after, targets)
+        return gain > WEIGHT_TOLERANCE
+
+    def _beyond_band(
+        self, weights: Mapping[str, float], targets: Mapping[str, float]
+    ) -> float:
+        """Σ max(0, |weight − target| − max_deviation); NaN if a weight is NaN."""
+        total = 0.0
+        for s in set(weights) | set(targets):
+            gap = abs(weights.get(s, 0.0) - targets.get(s, 0.0))
+            total += max(0.0, gap - self.max_deviation) if gap == gap else math.nan
+        return total
 
 
 RebalanceRule = Annotated[
@@ -208,10 +234,7 @@ def simulate(
                     )
                 )
             held[s] = float(held[s] * ratios[s][i])
-        prices = valued.iloc[i]
-        worth = {s: held[s] * prices[s] if held[s] else 0.0 for s in symbols}
-        value = cash + sum(worth.values())
-        weights = {s: worth[s] / value for s in symbols}
+        weights = _weights(held, cash, valued.iloc[i])
         if not (waiting or plan.rule.due(day, last, weights, plan.weights)):
             continue
         if not priced[i]:
@@ -219,15 +242,36 @@ def simulate(
                 sim.postponed += 1
             waiting = True
             continue
-        for line in _rebalance(plan, raw.iloc[i], held, cash, day, currency, sim):
-            book(line)
+        waiting = False
+        close = raw.iloc[i]
+        lines = _rebalance(plan, close, held, cash, day, currency)
+        after_held, after_cash = dict(held), cash
+        for line in lines:
+            after_cash += cash_change(line)
             sign = 1.0 if line.type is TransactionType.BUY else -1.0
-            held[line.instrument_id] += sign * line.quantity
+            after_held[line.instrument_id] += sign * line.quantity
+        after = _weights(after_held, after_cash, close)
+        if last is not None and not plan.rule.improves(weights, after, plan.weights):
+            continue  # whole shares cannot get any closer: wait for prices to move
+        for line in lines:
+            book(line)
+            sim.commission_paid += line.fees
+            slip = abs(line.price - close[line.instrument_id])
+            sim.slippage_cost += line.quantity * slip
+        held = after_held
         sim.rebalance_days.append(day)
-        last, waiting = day, False
+        last = day
 
     sim.final_quantity, sim.final_cash = dict(held), cash
     return sim
+
+
+def _weights(
+    held: Mapping[str, float], cash: float, prices: pd.Series
+) -> Dict[str, float]:
+    worth = {s: q * prices[s] if q else 0.0 for s, q in held.items()}
+    value = cash + sum(worth.values())
+    return {s: w / value for s, w in worth.items()}
 
 
 def _rebalance(
@@ -237,7 +281,6 @@ def _rebalance(
     cash: float,
     day: pd.Timestamp,
     currency: Currency,
-    sim: Simulation,
 ) -> List[Transaction]:
     """Sells first, then the buys that cash can pay for (costs included)."""
     value = cash + sum(held[s] * close[s] for s in held)
@@ -250,8 +293,6 @@ def _rebalance(
     def trade(symbol: str, side: OrderSide, quantity: float) -> Transaction:
         fill = plan.slippage.apply(side, close[symbol])
         fees = plan.commission.commission(quantity, fill)
-        sim.commission_paid += fees
-        sim.slippage_cost += quantity * abs(fill - close[symbol])
         return Transaction(
             date=day.date(),
             type=TransactionType.BUY if side is OrderSide.BUY else TransactionType.SELL,
@@ -268,7 +309,11 @@ def _rebalance(
             cash += cash_change(line)
             lines.append(line)
 
-    buys = {s: target[s] - held[s] for s in plan.weights if target[s] > held[s]}
+    buys = {  # whole shares, even when a split left a fraction held
+        s: float(math.floor(target[s] - held[s] + _SHARE_EPSILON))
+        for s in plan.weights
+        if target[s] > held[s]
+    }
     buys = _affordable(plan, close, buys, cash)
     lines += [trade(s, OrderSide.BUY, q) for s, q in buys.items() if q > 0]
     return lines
