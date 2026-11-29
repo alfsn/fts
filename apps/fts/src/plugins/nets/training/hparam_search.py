@@ -194,6 +194,8 @@ def run_hparam_search(
                     hyperparameters={
                         **trial_params,
                         "feature_cols": spec.features.feature_cols,
+                        "lookback_period": spec.features.lookback_period,
+                        "feature_pipeline": trainer.transform.to_dict(),
                     },
                     metrics=metrics,
                     run_id=run_id,

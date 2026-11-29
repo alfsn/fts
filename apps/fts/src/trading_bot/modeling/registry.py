@@ -22,20 +22,24 @@ _TRAINERS: Dict[str, Tuple[Type, Type[BaseTrainerConfig]]] = {}
 _plugins_loaded = False
 
 
+def _qualname(cls: Type) -> str:
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
 def register_trainer(
     name: str, config: Type[BaseTrainerConfig]
 ) -> Callable[[Type], Type]:
     """Class decorator: registers the trainer under ``name`` with its config class."""
 
     def decorator(trainer_cls: Type) -> Type:
-        entry = (trainer_cls, config)
         current = _TRAINERS.get(name)
-        if current is not None and current != entry:
+        # The same class re-registering (a module reload) replaces the entry.
+        if current is not None and _qualname(current[0]) != _qualname(trainer_cls):
             raise ValueError(
                 f"Model type '{name}' is already registered by "
-                f"{current[0].__module__}.{current[0].__qualname__}."
+                f"{_qualname(current[0])}."
             )
-        _TRAINERS[name] = entry
+        _TRAINERS[name] = (trainer_cls, config)
         return trainer_cls
 
     return decorator
