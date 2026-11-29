@@ -513,7 +513,7 @@ acceptance:
 1. **`FeaturePipeline` is fitted on the training fold only** (`trading_bot/core/transforms.py`, `fit` at line 145). If a scaler sees test data, every walk-forward score leaks.
 2. The ONNX export carries the fitted pipeline (`predictor.pipeline` in `sweep_runner.py`), so live inference uses training-fold statistics.
 3. IBKR fixed per-share pricing numbers, from IBKR's site. Read 2026-11-28 for M4: USD 0.005/share, min 1.00, max 1% of value ([M4 design](#m4-design-configurable-fills)).
-4. **The target matches the fill rule.** With `NextBarOpen` and delay k, a signal at bar t's close fills at bar t+k's open, so the target the model learns (and the IC that scores it) should start there, not at close t. Otherwise the search rewards a return the strategy can't capture. Raised before in `docs/fts/presentation.md` §17 ("Target Realism").
+4. **The target matches the fill rule.** With `NextBarOpen` and delay k, a signal at bar t's close fills at bar t+k's open, so the target the model learns (and the IC that scores it) should start there, not at close t. Otherwise the search rewards a return the strategy can't capture. Raised before in `docs/fts/presentation.md` §17 ("Target Realism"). Owned by T1: [targets-and-positions.md](targets-and-positions.md).
 
 ## Verification
 
