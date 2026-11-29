@@ -36,6 +36,7 @@ with st.sidebar:
 page = st.navigation(
     [
         st.Page(VIEWS / "portfolio.py", title="Portfolio", icon="💼", default=True),
+        st.Page(VIEWS / "what_if.py", title="What-if", icon="🧪"),
         st.Page(VIEWS / "models.py", title="Models", icon="🤖"),
         st.Page(VIEWS / "backtests.py", title="Backtests", icon="📈"),
         st.Page(VIEWS / "cache.py", title="Cache", icon="🗄️"),

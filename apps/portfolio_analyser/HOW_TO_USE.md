@@ -95,6 +95,30 @@ uv run portfolio-analyser client-review --broker yaml --file examples/demo_ledge
 ```
 The first run downloads the prices from Yahoo into the cache.
 
+### 8. What-if backtest
+`what-if` asks "what would this mix have done?": it backtests target weights instead of reporting a real ledger. Everything is **hypothetical**, and the report says so in its heading.
+```bash
+uv run portfolio-analyser what-if --spec examples/what_if.yaml
+```
+It starts with one deposit, buys **whole shares** at the close, rebalances back to the weights on schedule and pays slippage and commission. The result is an ordinary ledger, replayed and charted exactly like `client-review` (`what_if_<spec>.html`). The terminal shows the number of rebalances and trades and the total commission and slippage. The spec (`examples/what_if.yaml`; unknown fields are rejected):
+
+| Field | Meaning |
+|---|---|
+| `currency` | the base currency; **every ticker must trade in it** (one currency per what-if) |
+| `initial_cash`, `start`, `end` | the opening deposit and the window (`end: null` = the last cached close) |
+| `weights` | fractions, each > 0, summing to at most 1; the rest stays in cash (no leverage, no shorts). Quote a ticker YAML reads as a boolean: `"ON"`, `"YES"`, `"NO"`, `"Y"`, `"N"`, `"OFF"` |
+| `rule` | `{kind: calendar, every: month \| quarter \| year}` (first session of each period) or `{kind: threshold, max_deviation: 0.05}` (on the first session, then whenever a weight drifts more than 5 points; a rebalance that would not bring the weights closer to the band, e.g. because one share of a target costs too much, is skipped) |
+| `slippage`, `commission` | the same blocks as fts's `venue:` (`flat`; `per_share` = IBKR fixed, `fraction_of_value`) |
+| `withholding` | tax on dividends received, also applied to the benchmark (0.30 for a non-US holder) |
+| `benchmark`, `risk_free_rate` | as in `client-review`; the rate is an annual fraction (`0.04`, not `4`; `null` = daily ^IRX, USD only) |
+
+- Trades fill at the rebalance day's close, made worse by the slippage. Sells come first, then the buys that cash can pay for, costs included.
+- If a ticker has no close on a rebalance day, the rebalance waits for the next session on which all of them trade (counted in a warning). The start moves to the first session on which every ticker has a close.
+- Dividends are cash on the **ex-date** (shares held the evening before × amount × (1 − withholding)) and are reinvested at the next rebalance. Splits change the share count, so the value stays continuous on raw prices.
+- Known limits: the threshold rule decides and trades on the same close, which is slightly optimistic. Dividends arrive on the ex-date, a few weeks before the pay date. Idle cash earns nothing. Slippage is flat whatever the size. There is no minimum trade size.
+
+The Workbench's **What-if** page runs the same spec.
+
 ---
 
 ## 🛠️ How to Add a Portfolio (Without Real Broker Data)

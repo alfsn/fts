@@ -5,6 +5,7 @@ One Streamlit app over both apps (W3a, [plan](../../docs/plans/UI-plan.md#w3-the
 | Page | What it shows | Calls |
 |---|---|---|
 | Portfolio | a YAML ledger's review over a date window: holdings, warnings, the `client-review` charts | `portfolio_analyser.review` + `visualization.plot_factory` |
+| What-if | a hypothetical backtest of a what-if spec: rebalances, trades, costs, the same charts | `portfolio_analyser.review.prepare_what_if` + `visualization.plot_factory` |
 | Models | the fts model registry, parameter filters, Promote / Archive | `CatalogQueryService.model_repo` |
 | Backtests | runs with KPIs, one run's curves, fills and predictions, a run comparison | `CatalogQueryService.backtest_repo` (`run_curves`, `compare_curves`) |
 | Cache | every cached series; one series raw beside split- and total-return-adjusted, its actions and gaps (by its vendor's rule) | `quant_data.inspect` (`cached_series`, `inspect_series`) |

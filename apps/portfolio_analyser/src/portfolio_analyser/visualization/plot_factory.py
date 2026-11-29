@@ -2,7 +2,8 @@
 report (Epic 2, PR 7; volatility forecast PR 10). No maths here: every number
 comes from quant_core."""
 
-from typing import List, Optional
+import html
+from typing import List, Mapping, Optional
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -80,10 +81,31 @@ def backward_analytics_figures(
     return figures
 
 
-def write_report(figures: List[go.Figure], path: str) -> None:
+def what_if_heading(weights: Mapping[str, float], rule) -> str:
+    """The label every what-if report carries: it is a backtest, not a record."""
+    mix = ", ".join(f"{symbol} {weight:.0%}" for symbol, weight in weights.items())
+    cash = 1 - sum(weights.values())
+    if cash > 1e-9:
+        mix += f", cash {cash:.0%}"
+    when = (
+        f"rebalanced every {rule.every}"
+        if rule.kind == "calendar"
+        else f"rebalanced at a {rule.max_deviation:.0%} drift"
+    )
+    return f"Hypothetical backtest: {mix}, {when}"
+
+
+def write_report(
+    figures: List[go.Figure], path: str, heading: Optional[str] = None
+) -> None:
     body = "".join(
         fig.to_html(full_html=False, include_plotlyjs="cdn" if i == 0 else False)
         for i, fig in enumerate(figures)
     )
+    if heading:
+        body = (
+            "<h2 style='color:#eee;font-family:sans-serif'>"
+            f"{html.escape(heading)}</h2>{body}"
+        )
     with open(path, "w", encoding="utf-8") as f:
         f.write(f"<html><body style='background:#000'>{body}</body></html>")

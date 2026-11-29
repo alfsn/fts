@@ -9,15 +9,18 @@ is `quant_core`, the mapping to it is `data_layer`.
     prepare_snapshot → both of the above
     prepare_review   → the snapshot, plus the ledger replayed over a date window,
                        the benchmark and the risk-free rate
+    prepare_what_if  → target weights simulated into a hypothetical ledger
+                       (`quant_core.rebalance`), replayed the same way (A1)
     load_portfolio, cash_rows, position_rows → what a front end shows of it
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence, Union
 
 import pandas as pd
+import yaml
 from portfolio_analyser.data_layer.benchmark import (
     benchmark_label,
     benchmark_level,
@@ -31,21 +34,27 @@ from portfolio_analyser.data_layer.market_history import (
     Actions,
     ccl_series,
     fx_context_at,
+    fx_symbols,
     history_symbols,
     history_window,
     price_positions,
     usd_per_unit,
     valuation_date,
 )
+from pydantic import Field
 from quant_core.analytics import window, window_bound
 from quant_core.enums import Currency
-from quant_core.ledger import Breaks
+from quant_core.ledger import Breaks, replay
 from quant_core.models import Benchmark, FXContext, Portfolio
+from quant_core.rebalance import RebalancePlan, Simulation, simulate
 
 Date = Union[datetime, pd.Timestamp, str, None]
 
 # The committed demo (W2): real tickers, synthetic trades, reconciles exactly.
-DEMO_LEDGER = Path(__file__).resolve().parents[2] / "examples" / "demo_ledger.yaml"
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+DEMO_LEDGER = EXAMPLES / "demo_ledger.yaml"
+# The committed what-if (A1): a 60/40 ETF mix, rebalanced monthly.
+DEMO_WHAT_IF = EXAMPLES / "what_if.yaml"
 
 
 class ReviewError(ValueError):
@@ -129,6 +138,50 @@ class Review:
         return self.values.index[0], self.values.index[-1]
 
 
+class WhatIfSpec(RebalancePlan):
+    """A what-if (A1): the rebalance plan (weights, rule, slippage, commission,
+    dividend `withholding`, also applied to the benchmark), plus where it runs.
+    Every target trades in `currency`, which is also the base currency."""
+
+    currency: Currency
+    initial_cash: float = Field(..., gt=0)
+    start: date
+    end: Optional[date] = None  # None: the last cached close
+    benchmark: Benchmark = Field(default_factory=Benchmark)
+    # annual fraction (0.04, not 4); None: daily ^IRX (USD)
+    risk_free_rate: Optional[float] = Field(None, ge=-0.1, lt=1.0)
+
+
+@dataclass(frozen=True)
+class WhatIf:
+    """A hypothetical ledger and its replay; the same series a `Review` gives
+    the figures, plus what the simulation did."""
+
+    spec: WhatIfSpec
+    simulation: Simulation
+    values: pd.Series
+    flows: pd.Series
+    dropped: list
+    benchmark: Optional[pd.Series]
+    benchmark_name: str
+    risk_free: Union[float, pd.Series]
+    warnings: list = field(default_factory=list)
+
+    @property
+    def period(self) -> tuple[pd.Timestamp, pd.Timestamp]:
+        return self.values.index[0], self.values.index[-1]
+
+
+def load_what_if(path: Union[str, Path]) -> WhatIfSpec:
+    """A what-if spec from YAML; unknown fields are rejected."""
+    with open(path, encoding="utf-8") as f:
+        try:
+            data = yaml.safe_load(f)
+        except yaml.YAMLError as e:
+            raise ReviewError(f"Bad YAML: {e}") from e
+    return WhatIfSpec.model_validate(data)
+
+
 def load_portfolio(path: str) -> Portfolio:
     """A portfolio (snapshot and optional ledger) from a YAML file."""
     from quant_data.providers.brokers import LocalYamlConnector
@@ -175,17 +228,23 @@ def prepare_history(
     risk-free). `sources` are the providers behind the cache (default: Yahoo).
     Prices stay raw; `adjust` on read (PR 2a). `db_url` None means the shared
     cache (`quant_data.db.cache_url`, D18)."""
+    symbols = history_symbols(portfolio) | set(extra_symbols)
+    return _fetch_history(symbols, *history_window(portfolio), db_url, sources)
+
+
+def _fetch_history(
+    symbols: set[str], start: datetime, end: datetime, db_url: str | None, sources
+) -> tuple[pd.DataFrame, Actions]:
     from quant_data.db import cache_url, create_db_session, init_cache
     from quant_data.history import fetch_corporate_actions, fetch_daily_closes
     from quant_data.providers import TieredDataProvider, YFinanceMarketDataProvider
 
-    symbols = history_symbols(portfolio) | set(extra_symbols)
     with create_db_session(cache_url(db_url)) as session:
         init_cache(session.get_bind())
         provider = TieredDataProvider(
             session, list(sources or [YFinanceMarketDataProvider()])
         )
-        closes = fetch_daily_closes(provider, symbols, *history_window(portfolio))
+        closes = fetch_daily_closes(provider, symbols, start, end)
         return closes, fetch_corporate_actions(provider, symbols)
 
 
@@ -252,24 +311,18 @@ def prepare_review(
     `risk_free_rate` is an annual fraction; None means the daily T-bill (^IRX),
     which only a USD portfolio may use.
     """
-    from quant_data.reference import RISK_FREE_SYMBOL
-
     if not portfolio.transactions:
         raise ReviewError(
             "client-review needs a transactions ledger: performance is rebuilt "
             "day by day from it, never back-cast from today's holdings."
         )
-    if risk_free_rate is None and portfolio.base_currency is not Currency.USD:
-        raise ReviewError(
-            f"Base currency {portfolio.base_currency.value}: the US T-bill is not "
-            "its risk-free rate. Pass --risk-free-rate (annual fraction)."
-        )
+    _check_risk_free(portfolio.base_currency, risk_free_rate)
     benchmark = (
         portfolio.benchmark
         if benchmark_symbol is None
         else Benchmark(symbol=benchmark_symbol)
     )
-    extra = [benchmark.symbol] + ([RISK_FREE_SYMBOL] if risk_free_rate is None else [])
+    extra = _reference_symbols(benchmark, risk_free_rate)
     closes, actions = prepare_history(portfolio, db_url, extra, sources)
     snapshot = build_snapshot(portfolio, closes, actions)
 
@@ -282,15 +335,142 @@ def prepare_review(
     except ValueError as e:
         raise ReviewError(str(e), snapshot.breaks) from e
     dropped = [d for d in replayed.dropped if values.index[0] <= d <= values.index[-1]]
-
-    level = benchmark_level(
+    level, risk_free = _benchmark_and_risk_free(
         closes,
         actions,
         benchmark,
         snapshot.fx,
         portfolio.base_currency,
         withholding,
+        risk_free_rate,
+        warnings,
     )
+    return Review(
+        snapshot=snapshot,
+        values=values,
+        flows=flows,
+        dropped=dropped,
+        benchmark=level,
+        benchmark_name=benchmark_label(benchmark, withholding),
+        risk_free=risk_free,
+        warnings=warnings,
+    )
+
+
+def prepare_what_if(spec: WhatIfSpec, db_url: str | None, sources=None) -> WhatIf:
+    """
+    Target weights simulated into a hypothetical ledger from `spec.start` to
+    `spec.end` (`quant_core.rebalance.simulate`: whole shares at each
+    rebalance day's close, slippage and commission from `quant_core.fills`,
+    dividends as cash), then replayed and benchmarked like `prepare_review`.
+    The only external flow is the opening deposit.
+    """
+    _check_risk_free(spec.currency, spec.risk_free_rate)
+    targets = list(spec.weights)
+    symbols = set(targets) | set(
+        _reference_symbols(spec.benchmark, spec.risk_free_rate)
+    )
+    symbols |= fx_symbols({spec.currency, spec.benchmark.currency})
+    start = datetime.combine(spec.start, datetime.min.time(), timezone.utc)
+    end = datetime.now(timezone.utc)
+    if spec.end is not None:
+        end = datetime.combine(spec.end, datetime.max.time(), timezone.utc)
+    closes, actions = _fetch_history(symbols, start, end, db_url, sources)
+
+    missing = [s for s in targets if s not in closes or closes[s].isna().all()]
+    if missing:
+        raise ReviewError(f"No cached or vendor prices for {', '.join(missing)}.")
+    inside = closes[
+        (closes.index >= pd.Timestamp(start)) & (closes.index <= pd.Timestamp(end))
+    ]
+    calendar = inside.index[inside[targets].notna().any(axis=1)]
+    try:
+        sim = simulate(
+            spec,
+            inside.loc[calendar, targets],
+            actions,
+            spec.currency,
+            spec.initial_cash,
+        )
+        dates = calendar[calendar >= sim.start]
+        # One currency: every line is in the base currency, at rate 1.
+        replayed = replay(
+            sim.transactions,
+            inside[targets],
+            pd.DataFrame({spec.currency: 1.0}, index=dates),
+            actions,
+            dates,
+        )
+    except ValueError as e:
+        raise ReviewError(str(e)) from e
+
+    warnings = []
+    if sim.start.date() > spec.start:
+        warnings.append(
+            f"Starts on {sim.start.date()}, the first session on which "
+            f"{', '.join(targets)} all have a close."
+        )
+    if sim.postponed:
+        warnings.append(
+            f"{sim.postponed} rebalance(s) waited for a session on which every "
+            "target had a close."
+        )
+    fx = usd_per_unit(ccl_series(closes, actions), closes.index)
+    level, risk_free = _benchmark_and_risk_free(
+        closes,
+        actions,
+        spec.benchmark,
+        fx,
+        spec.currency,
+        spec.withholding,
+        spec.risk_free_rate,
+        warnings,
+    )
+    return WhatIf(
+        spec=spec,
+        simulation=sim,
+        values=replayed.values,
+        flows=replayed.flows,
+        dropped=replayed.dropped,
+        benchmark=level,
+        benchmark_name=benchmark_label(spec.benchmark, spec.withholding),
+        risk_free=risk_free,
+        warnings=warnings,
+    )
+
+
+def _check_risk_free(base: Currency, risk_free_rate: Optional[float]) -> None:
+    if risk_free_rate is None and base is not Currency.USD:
+        raise ReviewError(
+            f"Base currency {base.value}: the US T-bill is not its risk-free "
+            "rate. Pass one as an annual fraction (--risk-free-rate, or "
+            "risk_free_rate: in a what-if spec)."
+        )
+
+
+def _reference_symbols(
+    benchmark: Benchmark, risk_free_rate: Optional[float]
+) -> list[str]:
+    from quant_data.reference import RISK_FREE_SYMBOL
+
+    return [benchmark.symbol] + ([RISK_FREE_SYMBOL] if risk_free_rate is None else [])
+
+
+def _benchmark_and_risk_free(
+    closes: pd.DataFrame,
+    actions: Actions,
+    benchmark: Benchmark,
+    fx: pd.DataFrame,
+    base: Currency,
+    withholding: float,
+    risk_free_rate: Optional[float],
+    warnings: list[str],
+) -> tuple[Optional[pd.Series], Union[float, pd.Series]]:
+    """The benchmark's total-return level in `base` and the risk-free rate
+    (the given annual fraction, else ^IRX); a missing one is a warning."""
+    from quant_data.reference import RISK_FREE_SYMBOL
+
+    level = benchmark_level(closes, actions, benchmark, fx, base, withholding)
     if level is None:
         warnings.append(
             f"No prices for benchmark {benchmark.symbol}: "
@@ -302,19 +482,10 @@ def prepare_review(
         if risk_free is None:
             warnings.append(
                 f"No {RISK_FREE_SYMBOL} quotes: Sharpe, Sortino, alpha "
-                "and beta are n/a (or pass --risk-free-rate)."
+                "and beta are n/a (or pass a risk-free rate)."
             )
             risk_free = float("nan")
-    return Review(
-        snapshot=snapshot,
-        values=values,
-        flows=flows,
-        dropped=dropped,
-        benchmark=level,
-        benchmark_name=benchmark_label(benchmark, withholding),
-        risk_free=risk_free,
-        warnings=warnings,
-    )
+    return level, risk_free
 
 
 def _clip_warnings(index: pd.DatetimeIndex, start: Date, end: Date) -> list[str]:

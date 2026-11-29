@@ -21,7 +21,7 @@ fts/
     │   ├── notebooks/           # Jupyter research & backtest notebooks
     │   ├── runs/                # Optuna/TensorBoard logs and HTML backtest/sweep reports
     │   └── tests/               # Unit and integration tests
-    ├── workbench/               # Streamlit UI over both apps (Portfolio, Models, Backtests, Cache, FX)
+    ├── workbench/               # Streamlit UI over both apps (Portfolio, What-if, Models, Backtests, Cache, FX)
     └── portfolio_analyser/      # CLI for broker snapshots, ledger replay & HTML client reviews
         ├── src/portfolio_analyser/
         │   ├── main.py          # Click CLI (`portfolio-analyser` script)
@@ -95,6 +95,7 @@ uv run portfolio-analyser analyze --broker yaml --file portfolio.yaml
 
 # Generate an interactive HTML client review (requires a transactions ledger in YAML)
 uv run portfolio-analyser client-review --broker yaml --file portfolio.yaml
+uv run portfolio-analyser what-if --spec examples/what_if.yaml   # hypothetical backtest of target weights
 ```
 
 ### 3. FTS Trading Bot (`apps/fts`)

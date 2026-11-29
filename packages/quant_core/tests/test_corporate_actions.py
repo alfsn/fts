@@ -15,7 +15,9 @@ import pytest
 from pydantic import ValidationError
 from quant_core.analytics import (
     adjust,
+    dividends_per_share,
     split_factor,
+    split_ratios,
     unadjust_dividends,
     unadjust_splits,
 )
@@ -246,3 +248,49 @@ def test_adjust_frame_applies_each_symbols_actions():
     out = adjust_frame(closes, actions, PriceAdjustment.SPLIT)
     assert out["YPFD.BA"].tolist() == pytest.approx([8290.0, 8105.0])
     assert out["YPF"].tolist() == pytest.approx([52.54, 51.06])
+
+
+# --- split_ratios / dividends_per_share (share counts, A1) ---------------------
+
+
+def test_split_ratios_move_a_share_count_like_the_split_adjusted_close(yahoo):
+    """Holdings and prices agree: 100 shares x raw close across the 10:1 split
+    is the split-adjusted close x 100 shares in old units, every session."""
+    raw = unadjust_splits(yahoo, [NVDA_SPLIT])["Close"]
+    ratios = split_ratios(raw.index, [NVDA_SPLIT])
+
+    assert ratios.loc["2024-06-10"] == 10.0
+    assert (ratios.drop(pd.Timestamp("2024-06-10")) == 1.0).all()
+    shares = 100 * ratios.cumprod()
+    in_old_units = 100 * split_factor(raw.index, [NVDA_SPLIT]).iloc[0]
+    expected = in_old_units * adjust(raw, [NVDA_SPLIT], PriceAdjustment.SPLIT)
+    np.testing.assert_allclose(shares * raw, expected)
+
+
+def test_split_ratios_skip_splits_at_or_outside_the_ends():
+    days = pd.bdate_range("2024-06-03", "2024-06-14")
+    before = _split(datetime(2024, 6, 3), 2.0)  # already in the first count
+    after = _split(datetime(2024, 6, 20), 3.0)
+    assert (split_ratios(days, [before, after]) == 1.0).all()
+
+
+def test_dividends_per_share_pay_on_the_first_session_from_the_ex_date():
+    days = pd.bdate_range("2024-06-03", "2024-06-14")
+    weekend = _dividend(datetime(2024, 6, 8), 0.50)  # Saturday -> Monday
+    first = _dividend(datetime(2024, 6, 3), 9.0)  # no previous close to hold
+    split = _split(datetime(2024, 6, 12), 10.0)
+
+    paid = dividends_per_share(days, [weekend, first, split], withholding=0.30)
+
+    assert paid.loc["2024-06-10"] == pytest.approx(0.35)
+    assert paid.drop(pd.Timestamp("2024-06-10")).eq(0.0).all()
+
+
+def test_a_dividend_going_ex_with_a_split_is_paid_on_the_new_shares():
+    days = pd.bdate_range("2024-06-03", "2024-06-14")
+    split = _split(datetime(2024, 6, 10), 4.0)
+    dividend = _dividend(datetime(2024, 6, 10), 0.25)  # per post-split share
+
+    paid = dividends_per_share(days, [split, dividend], withholding=0.0)
+
+    assert paid.loc["2024-06-10"] == pytest.approx(1.0)  # per share held on 06-07

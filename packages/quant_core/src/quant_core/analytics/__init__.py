@@ -3,9 +3,11 @@ from .corporate_actions import (
     adjust,
     adjust_frame,
     adjustment_factor,
+    dividends_per_share,
     local_dates,
     net_of_withholding,
     split_factor,
+    split_ratios,
     unadjust_dividends,
     unadjust_splits,
 )

@@ -79,7 +79,7 @@ For each decision: who knows it today, and who should?
 | **M6** | Live book | IBKR fills saved as `Transaction`s, append-only, tagged with `deployment_id` (IBKR `orderRef`). Reconcile on startup and every bar with `ledger.reconcile`. A quantity break stops trading (D8). Instruments with open orders are skipped. Also folds in: `ExecutionEngine._safe_portfolio_update` stops swallowing fill-mismatch `RuntimeError`s, `catalog_repository._count_rows` narrows `except Exception` to `OperationalError`, and `argentina/data_providers.py` logs failures instead of silent `return []`. | Where live state lives |
 | **M7** | IBKR paper | One deployment on a paper account, from YAML. | — |
 | **M9** | Shadow backtest + Live page | A workbench button re-runs a deployment over its live period, and the Live page overlays live vs shadow, grouped by strategy line. Also folds in: CLI backtests in `trading_bot/__main__.py` route through `BacktestEngine.run()` so they share `BacktestEquityLog`, `check_fills_match`, and crash cleanup. | — |
-| A1 | Analyser what-if | Weights + `quant_core.rebalance` → `Transaction`s → `ledger.replay` → existing metrics and figures. Costs from the M4 cost models once they exist. | How what-ifs are simulated |
+| A1 | Analyser what-if | Weights + `quant_core.rebalance` → `Transaction`s → `ledger.replay` → existing metrics and figures. Costs from `quant_core.fills` (M4). Design: [A1 design](#a1-design-analyser-what-if). | How what-ifs are simulated |
 
 ## M1 design: `RunStore` + one database
 
@@ -575,6 +575,78 @@ acceptance:
   threshold: 0.0
 ```
 
+## A1 design: analyser what-if
+
+> Written 2026-11-29 against `3223fc3` (M4).
+
+**In plain words.** A YAML lists tickers and weights, a rebalance rule, a window, the starting cash and the broker's
+costs. `quant_core.rebalance.simulate` deposits the cash, buys whole shares at the close, books dividends, follows splits
+and rebalances on schedule, and writes it all as ordinary ledger lines. The existing `ledger.replay` and the
+`client-review` figures do the rest, so a what-if and a real ledger are valued and charted by the same code.
+
+**What we found**
+- `quant_core.rebalance` (from the first quant_core commit, after the old analyser v2 plan) had no users: neither fts's
+  `RiskManager` nor its own `Portfolio` uses it. It asked a priced `Portfolio` + `FXContext` (so a simulation would have
+  built one per session), kept hidden state (`update_state`), and `DeviationRebalanceStrategy` looped over held
+  positions only, so a target not yet held never triggered.
+- `ledger.holdings` applied splits with its own loop, a second home beside `analytics.split_factor` (the same dates).
+  Nothing turned a share count and the cached dividends into cash; fts ignores dividends (backlog).
+- The cache holds daily closes only, so there is no open to fill at.
+
+**Decisions** (user, 2026-11-29)
+
+| # | Decision |
+|---|---|
+| A1-D1 | Fill at the rebalance day's raw close, then `FlatPriceSlip.apply` and `commission.commission` (fts's order: commission on the slipped price). |
+| A1-D2 | One currency per what-if: every target trades in `currency`, the base. The ledger has no FX line. |
+| A1-D3 | A YAML spec, `WhatIfSpec(RebalancePlan)` (`extra="forbid"`), reusing the fills `kind:` blocks. |
+| A1-D4 | A Workbench What-if page over `review.prepare_what_if`. |
+| A1-D5 | Whole shares, rounded down; the rest stays in cash. Buys are scaled to the cash after sells, costs included (a commission minimum can still tip it: then one share at a time off the largest order). |
+| A1-D6 | Rules: `calendar` (`every: month \| quarter \| year`, the first session of each period) and `threshold` (`max_deviation`, checked at each close; an unheld target is weight 0, NaN counts as a deviation). |
+| A1-D7 | Dividends: cash on the ex-date, shares at the previous close × amount × (1 − `withholding`). The same `withholding` nets the benchmark's dividends. |
+| A1-D8 | `quant_core.rebalance` is rewritten in place: frozen pydantic rules with `due(day, last, weights, targets)`, `RebalancePlan`, `simulate`. The ABC, `update_state` and the `Portfolio` dependency go. |
+| A1-D9 | One home for corporate actions on share counts, next to `adjust`: `analytics.split_ratios(index, actions)` (from `split_factor`) and `analytics.dividends_per_share(index, actions, withholding)`. `ledger.holdings` uses the first; fts's split- and dividend-adjusted backtest can use both later. `ledger.cash_change(t)` is the one cash rule for `cash()` and `simulate`. |
+
+**Modules**
+
+| Where | Job |
+|---|---|
+| `quant_core.analytics.corporate_actions` | `split_ratios`, `dividends_per_share` |
+| `quant_core.ledger` | `holdings` on `split_ratios`; `cash_change` |
+| `quant_core.rebalance` | `CalendarRebalance`, `ThresholdRebalance`, `RebalanceRule`, `RebalancePlan`, `simulate` → `Simulation` (lines, start, rebalance days, postponed, commission, slippage cost, final holdings) |
+| `portfolio_analyser.review` | `WhatIfSpec`, `load_what_if`, `prepare_what_if` → `WhatIf`; shares `_fetch_history` and `_benchmark_and_risk_free` with `prepare_review` |
+| `portfolio_analyser.main` | `what-if --spec [--db-url]` |
+| `portfolio_analyser.visualization.plot_factory` | `what_if_heading`; `write_report(heading=)` |
+| `workbench.views.what_if` | the page |
+
+**Quant pitfalls.**
+Handled:
+1. Costs are not flows: commission and slippage stay inside cash, and the only flow is the opening deposit.
+2. Splits: raw close × split-adjusted share count, through the same dates as `adjust(SPLIT)` (an agreement test on the
+   NVDA fixture).
+3. Dividends are booked, because the benchmark is total return. Leaving them out would understate the mix by the yield.
+4. A missing close is never filled for a trade: the rebalance waits for a fully priced session (counted). Valuation uses
+   the ledger's staleness limit and drop rule.
+5. Cash never goes negative: sells first, and buys sized with slippage and the commission minimum.
+6. A target not held, or unpriced, triggers the drift rule (the old bug).
+7. A ticker listed after `start`: the start moves to the first session on which all trade (a warning), never a
+   backfill.
+8. The report says "Hypothetical backtest" in its heading.
+
+Known limits (documented, not fixed):
+1. The threshold rule decides and trades on the same close, which is slightly optimistic (a decision lag is a
+   possible later field).
+2. Dividends are credited on the ex-date, not the pay date (vendors rarely give it).
+3. Idle cash earns 0, and there is no minimum trade size (a tight threshold pays the commission minimum often).
+4. One currency only. The ticker's currency is the user's claim, and the per-share commission is in the quote
+   currency (use `fraction_of_value` for ARS).
+5. Flat slippage regardless of size (as in M4).
+
+**Tests.** The rules (calendar once per period; threshold on an unheld target and a NaN), whole shares and cash
+remainder, buys under a commission minimum, cost drag = booked costs, the replay ties out to the simulation (holdings,
+cash, last value, deposit-only flows), postponement, a late listing, dividends net of withholding, value continuity
+across a split, `split_ratios` vs `adjust(SPLIT)`, the CLI report and the Workbench page.
+
 ## Does each call do what we intend?
 
 | Call | Intended | Verified |
@@ -586,7 +658,8 @@ acceptance:
 | `SweepSpec.execution` → `run_model_backtest` | apply the YAML delay and slippage | keys `execution_delay_k`/`slippage_pct` vs read keys `execution_delay_bars`/`slippage_bps`: **were ignored**, defaults k=1, 5 bp used. M4: the sweep builds its venue from `venue:` (`SimVenueSpec`, regression test) |
 | `optuna.samplers.GridSampler` | a sweep as a search | tries every combination of the given lists ✅ |
 | `optuna.create_study(load_if_exists=True)` | resume a study | joins old trials of a changed spec under the same name: study name must include the spec hash |
-| `quant_core.rebalance` | A1 what-if | exists, has no users yet ✅ |
+| `quant_core.rebalance` | A1 what-if | had no users and depended on a priced `Portfolio`/`FXContext`; its drift rule skipped unheld targets. A1 rewrote it as pydantic rules + `simulate` (A1-D8) |
+| `ledger.holdings` splits | one home for corporate actions | had its own split loop (`_action_day`), the same dates as `analytics.split_factor`; A1 moved it onto `analytics.split_ratios` |
 
 ## Quant pitfalls
 
@@ -668,4 +741,4 @@ can't quietly undo it. A guard arrives **in the PR that makes it true**; adding 
 | M8 | `trading_bot` never imports `nets`, `plugins` or `torch`, indirect imports included (core doesn't know the plugin); `trading_bot.modeling` never imports `torch`, `sklearn`, `xgboost`, `skl2onnx`, `onnxmltools`, `tensorboard` or `optuna` itself (`allow_indirect_imports`: `core.transforms` builds on sklearn); `trading_bot.modeling` joins the M1 contract's sources. Test (`tests/unit/test_spec_components.py`): every `class_path` in `specs/` and `nets_task.yaml` loads and every `model_type` is registered | contracts + test |
 | M5 | `quant_broker` may import `quant_core` only; `quant_core`/`quant_data`/`quant_ui` never import `quant_broker`; `ib_async` only in `quant_broker`'s IBKR module; `portfolio_analyser` imports the reader side only, never the `Venue` (order) module | contracts |
 | M6 | Only the live-book module imports the live-book tables; text test: the live book has no delete or update of fill rows (append-only) | contract + test |
-| A1 | `portfolio_analyser` still ↛ `trading_bot` (the W1 contract covers it; the what-if uses `quant_core` only) | — |
+| A1 | `portfolio_analyser` still ↛ `trading_bot` (the W1 contract covers it; the what-if uses `quant_core` only); the workbench page goes through `review` (W3a contract) | — |

@@ -23,7 +23,8 @@ from typing import Dict, Iterable, List, Mapping, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-from .enums import CorporateActionType, Currency, TransactionType
+from .analytics.corporate_actions import split_ratios
+from .enums import Currency, TransactionType
 from .models import CorporateAction, Listing, Portfolio, Transaction, listing_symbols
 
 logger = logging.getLogger(__name__)
@@ -63,11 +64,6 @@ def _session_index(dates: pd.DatetimeIndex, day: date, what: str) -> int:
             f"{what} dated {day} is after the last valued day {dates[-1].date()}."
         )
     return position
-
-
-def _action_day(action: CorporateAction) -> date:
-    stamp = pd.Timestamp(action.ex_date)
-    return (stamp.tz_localize(None) if stamp.tz is not None else stamp).date()
 
 
 def _positions(
@@ -110,17 +106,10 @@ def holdings(
 
     columns = {}
     for listing, delta in deltas.items():
-        ratios: Dict[int, float] = {}
-        for action in actions.get(symbols[listing], ()):
-            if action.action_type is not CorporateActionType.SPLIT:
-                continue
-            day = _action_day(action)
-            if dates[0].date() < day <= dates[-1].date():
-                position = _session_index(dates, day, "Split")
-                ratios[position] = ratios.get(position, 1.0) * action.ratio
+        ratios = split_ratios(dates, actions.get(symbols[listing], ())).to_numpy()
         quantity, series = 0.0, np.zeros(len(dates))
         for i in range(len(dates)):
-            quantity = quantity * ratios.get(i, 1.0) + delta[i]
+            quantity = quantity * ratios[i] + delta[i]
             series[i] = quantity
         columns[listing] = series
     frame = pd.DataFrame(columns, index=dates)
@@ -135,18 +124,22 @@ def cash(transactions: Sequence[Transaction], dates: pd.DatetimeIndex) -> pd.Dat
     currencies = sorted({t.currency for t in transactions}, key=lambda c: c.value)
     deltas = {c: np.zeros(len(dates)) for c in currencies}
     for t, position in zip(transactions, _positions(transactions, dates)):
-        if t.type is TransactionType.DEPOSIT or t.type is TransactionType.DIVIDEND:
-            change = t.amount
-        elif t.type is TransactionType.WITHDRAWAL or t.type is TransactionType.FEE:
-            change = -t.amount
-        elif t.type is TransactionType.BUY:
-            change = -(t.quantity * t.price + t.fees)
-        elif t.type is TransactionType.SELL:
-            change = t.quantity * t.price - t.fees
-        else:
-            continue
-        deltas[t.currency][position] += change
+        deltas[t.currency][position] += cash_change(t)
     return pd.DataFrame(deltas, index=dates).cumsum()
+
+
+def cash_change(t: Transaction) -> float:
+    """What one line does to cash in its currency. Fees are costs: a buy pays
+    them on top, a sell receives less. Transfers move shares, not cash."""
+    if t.type is TransactionType.DEPOSIT or t.type is TransactionType.DIVIDEND:
+        return t.amount
+    if t.type is TransactionType.WITHDRAWAL or t.type is TransactionType.FEE:
+        return -t.amount
+    if t.type is TransactionType.BUY:
+        return -(t.quantity * t.price + t.fees)
+    if t.type is TransactionType.SELL:
+        return t.quantity * t.price - t.fees
+    return 0.0
 
 
 def external_flows(
