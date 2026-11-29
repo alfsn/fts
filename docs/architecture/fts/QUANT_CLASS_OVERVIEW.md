@@ -63,7 +63,7 @@ graph TD
 * **Used in:** [`02_strategy_hparam_training.ipynb`](file:///home/alfred/github/fts/notebooks/02_strategy_hparam_training.ipynb), [`03_custom_backtest.ipynb`](file:///home/alfred/github/fts/notebooks/03_custom_backtest.ipynb)
 * **Quant Business Logic:** Model asset registry and catalog. Stores trained model weights (ONNX format), input schema definitions, feature specs, and out-of-sample score performance logs for versioning and seamless backtest loading.
 
-### [ONNXPredictor](file:///home/alfred/github/fts/src/plugins/nets/inference/inference.py)
+### [ONNXPredictor](file:///home/alfred/github/fts/apps/fts/src/trading_bot/modeling/inference.py)
 * **Used in:** [`03_custom_backtest.ipynb`](file:///home/alfred/github/fts/notebooks/03_custom_backtest.ipynb)
 * **Quant Business Logic:** High-performance, low-latency ML inference wrapper. Loads compiled ONNX models to produce raw model outputs (e.g., directional return probability distributions) on each new bar during live simulation.
 

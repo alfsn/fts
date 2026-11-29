@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, List
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from trading_bot.core.spec_base import BaseComposableSpec
 from trading_bot.core.spec_models import (
     DateRangeSpec,
@@ -29,6 +29,17 @@ class HParamStudySpec(BaseComposableSpec):
         default_factory=dict,
         description="Hyperparameter ranges and distributions for Optuna trial sampling",
     )
+
+    @model_validator(mode="after")
+    def _no_searched_feature_fields(self) -> "HParamStudySpec":
+        # The trainer always reads these from `features`, so a searched value
+        # would be recorded in the registry but never trained.
+        pinned = sorted(set(self.search_space) & set(FeatureSetSpec.model_fields))
+        if pinned:
+            raise ValueError(
+                f"search_space cannot tune {pinned}: they are fixed in `features`."
+            )
+        return self
 
 
 class SweepSpec(BaseComposableSpec):

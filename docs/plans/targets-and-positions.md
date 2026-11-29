@@ -1,8 +1,8 @@
 # Targets and positions (T1, P1)
 
-Written 2026-11-29 against `main` at `5c27a2f` plus the M4 branch (#69) at `c3789bd`, and the open M8 branch
-(`feature/M8-modeling`, `b8bd4a6`). Two PRs: **T1** (what a model predicts) and **P1** (what position the
-strategy holds). Order: M4, R1, M8, **T1**, **P1**, R2.
+Written 2026-11-29 against `main` at `5c27a2f` plus the M4 branch (#69); findings rechecked after M8 merged
+(#70, `0870259`). Two PRs: **T1** (what a model predicts) and **P1** (what position the strategy holds).
+Order: M4, R1, M8, **T1**, **P1**, R2.
 
 ## In plain words
 
@@ -21,9 +21,11 @@ the target assumes.
 
 ## What we found
 
-1. **The target is implicit.** Every trainer takes `y[:, -1, 0]` (`nets/training/dataset.py:16`,
-   `nets/training/training.py:82, 95, 179, 198` at `c3789bd`): column 0 of the transformed features. Both model
-   families predict close → close only because the first transform in their pipeline is the close return
+1. **The target is implicit.** Every trainer takes `y[:, -1, 0]` (`trading_bot/modeling/base.py:145`
+   documents it; the slices are `nets/training/dataset.py:16` and `nets/training/training.py:67, 80, 147, 166`
+   after M8): column 0 of the transformed features. Before M8 the YAML feature pipeline was ignored, so the
+   `*_ohlcv` models' target was the **open** return (M8 design, "What we found"). Since M8 both families
+   predict close → close, only because the first transform in the pipeline is the close return
    (`specs/components/features/ohlcv_transforms.yaml`, `col_idx: 3`). Reordering the transforms changes the
    target without a word.
 2. **It is one bar, not the horizon.** `y[:, -1, 0]` is the return of bar t+h alone, not t → t+h. The purge
@@ -33,9 +35,9 @@ the target assumes.
 3. **The strategy trades every signal.** `NetsStrategy` emits BUY / SELL / FLAT on every bar. A repeated BUY
    buys again, so the position grows each bar until `max_allocation_per_market` (25%) blocks it; SELL sells a
    sized amount; FLAT closes everything. Neither "until the signal flips" nor "hold h bars".
-4. After M8, all data prep (matrix → transform → windows → purged split) is one helper,
-   `BaseONNXModelTrainer._prepare_windows` in `trading_bot.modeling`; the ONNX metadata is
-   `trading_bot.modeling.metadata`. T1 changes those, which is why it comes after M8.
+4. M8 made all data prep (matrix → transform → windows → purged split) one helper,
+   `BaseONNXModelTrainer._prepare_windows` (`trading_bot/modeling/base.py:137`), and moved the ONNX metadata
+   to `trading_bot.modeling.metadata`. T1 changes those.
 
 ## T1 design: explicit target
 

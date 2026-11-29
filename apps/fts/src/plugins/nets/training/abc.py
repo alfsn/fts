@@ -1,128 +1,55 @@
 import io
 import logging
-from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, Optional, Sequence, Union
 
 import numpy as np
-import onnx
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
-from trading_bot.core.dataset import DatasetBuilder
 from trading_bot.core.schemas import BarData
-from trading_bot.core.training import BaseModelTrainer
 from trading_bot.core.transforms import BaseTransform, LogReturnTransform
-
-from ..models import (
-    NNTrainingConfig,
-    ONNXModelMetadata,
+from trading_bot.modeling import (
+    BaseONNXModelTrainer,
+    BaseOutputSelector,
+    extract_validation_bars,
+    selector_summary,
 )
-from ..output_selectors import BaseOutputSelector
+
+from ..models import NNTrainingConfig
 from .dataset import TimeSeriesDataset
-from .evaluator import ValidationEvaluator, selector_summary
+from .evaluator import ValidationEvaluator
 
 logger = logging.getLogger(__name__)
 
 
-def _get_training_metadata(
-    historical_bars: Sequence[BarData],
-    lookback_period: int,
-    horizon: int,
-    val_ratio: float,
-    transform: Optional[BaseTransform] = None,
-) -> ONNXModelMetadata:
+class BasePyTorchTrainer(BaseONNXModelTrainer):
     """
-    Computes metadata about the training period, ensuring we exactly identify
-    the training range boundary of the split.
+    Abstract trainer base for PyTorch models that handles dataset creation,
+    optional TensorBoard logging, training loops, and exporting to ONNX.
     """
-    if not historical_bars:
-        raise ValueError("Cannot compute metadata for empty historical bars.")
 
-    n_returns = len(historical_bars) - 1
-    n_samples = n_returns - lookback_period - horizon + 1
-    if n_samples <= 2:
-        train_end_idx = len(historical_bars) - 1
-    else:
-        val_size = int(n_samples * val_ratio)
-        if val_size == 0:
-            val_size = min(1, n_samples // 5)
-            if val_size == 0:
-                val_size = 1
-        train_size = n_samples - val_size
-        last_train_sample_idx = train_size - horizon - 1
-        train_end_idx = max(
-            0,
-            min(
-                len(historical_bars) - 1,
-                last_train_sample_idx + lookback_period + horizon,
-            ),
+    def __init__(
+        self,
+        lookback_period: int = 20,
+        training_config: Union[NNTrainingConfig, Dict[str, Any], None] = None,
+        output_selector: Optional[BaseOutputSelector] = None,
+        transform: Optional[BaseTransform] = None,
+    ) -> None:
+        self.lookback_period = lookback_period
+        self.transform = transform or LogReturnTransform()
+        self.training_config = (
+            training_config
+            if isinstance(training_config, NNTrainingConfig)
+            else NNTrainingConfig(**(training_config or {}))
         )
-
-    import json
-
-    feature_pipeline_json = None
-    if transform is not None:
-        feature_pipeline_json = json.dumps(transform.to_dict())
-
-    return ONNXModelMetadata(
-        train_start_date=historical_bars[0].timestamp,
-        train_end_date=historical_bars[train_end_idx].timestamp,
-        lookback_period=lookback_period,
-        horizon=horizon,
-        val_ratio=val_ratio,
-        feature_pipeline=feature_pipeline_json,
-    )
-
-
-def _add_onnx_metadata(onnx_bytes: bytes, metadata: ONNXModelMetadata) -> bytes:
-    """Loads ONNX bytes, adds metadata key-value properties, and returns serialized bytes."""
-    model = onnx.load_model_from_string(onnx_bytes)
-    custom_map = metadata.to_custom_metadata()
-    for key, val in custom_map.items():
-        prop = None
-        for p in model.metadata_props:
-            if p.key == key:
-                prop = p
-                break
-        if prop is None:
-            prop = model.metadata_props.add()
-            prop.key = key
-        prop.value = str(val)
-    return model.SerializeToString()
-
-
-def extract_validation_bars(
-    historical_bars: Sequence[BarData],
-    val_size: int,
-    lookback_period: int,
-    horizon: int,
-) -> List[Sequence[BarData]]:
-    """Helper to extract validation bars chronologically corresponding to the validation split."""
-    n_returns = len(historical_bars) - 1
-    n_raw_samples = n_returns - lookback_period - horizon + 1
-    val_start_idx = n_raw_samples - val_size
-    val_bars = []
-    for j in range(val_size):
-        idx = val_start_idx + j
-        window = historical_bars[idx : idx + lookback_period + 1]
-        val_bars.append(window)
-    return val_bars
-
-
-class BaseONNXModelTrainer(BaseModelTrainer, ABC):
-    """
-    Base trainer that implements the Template Method Pattern to automatically
-    inject training metadata into exported ONNX models.
-    """
-
-    @abstractmethod
-    def _train_to_onnx(self, historical_bars: Sequence[BarData]) -> bytes:
-        """Trains the model and returns the raw ONNX bytes representation."""
-        pass
+        self.output_selector = output_selector
+        self.model_class = None
+        self.model_config = None
 
     def log_to_tensorboard(self) -> None:
-        """Logs hyperparameters and final validation metrics to TensorBoard HParams."""
+        """Logs hyperparameters and final validation metrics to TensorBoard HParams
+        (when the training config names a ``tensorboard_log_dir``)."""
         config = getattr(self, "config", getattr(self, "training_config", None))
         if config is None or not getattr(config, "tensorboard_log_dir", None):
             return
@@ -182,49 +109,6 @@ class BaseONNXModelTrainer(BaseModelTrainer, ABC):
         writer.add_hparams(hparam_dict, metric_dict)
         writer.close()
 
-    def train(self, historical_bars: Sequence[BarData]) -> bytes:
-        onnx_bytes = self._train_to_onnx(historical_bars)
-        if not onnx_bytes:
-            return onnx_bytes
-
-        config = getattr(self, "config", getattr(self, "training_config", None))
-        if config is not None:
-            self.log_to_tensorboard()
-
-        metadata = _get_training_metadata(
-            historical_bars=historical_bars,
-            lookback_period=self.lookback_period,
-            horizon=config.horizon if config else 1,
-            val_ratio=config.validation_split if config else 0.2,
-            transform=getattr(self, "transform", None),
-        )
-        return _add_onnx_metadata(onnx_bytes, metadata)
-
-
-class BasePyTorchTrainer(BaseONNXModelTrainer):
-    """
-    Abstract trainer base for PyTorch models that handles dataset creation,
-    optional TensorBoard logging, training loops, and exporting to ONNX.
-    """
-
-    def __init__(
-        self,
-        lookback_period: int = 20,
-        training_config: Union[NNTrainingConfig, Dict[str, Any], None] = None,
-        output_selector: Optional[BaseOutputSelector] = None,
-        transform: Optional[BaseTransform] = None,
-    ) -> None:
-        self.lookback_period = lookback_period
-        self.transform = transform or LogReturnTransform()
-        self.training_config = (
-            training_config
-            if isinstance(training_config, NNTrainingConfig)
-            else NNTrainingConfig(**(training_config or {}))
-        )
-        self.output_selector = output_selector
-        self.model_class = None
-        self.model_config = None
-
     def _train_to_onnx(self, historical_bars: Sequence[BarData]) -> Any:
         if self.model_class is None:
             raise NotImplementedError("Subclass must set model_class")
@@ -274,31 +158,13 @@ class BasePyTorchTrainer(BaseONNXModelTrainer):
         None,
         tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
     ]:
-        feature_cols = self.training_config.feature_cols
-        matrix = DatasetBuilder.to_matrix(historical_bars, feature_cols=feature_cols)
-        returns = self.transform.transform(matrix)
-
-        if len(returns) < self.lookback_period + 1:
-            logger.error("Insufficient data for PyTorch neural network training.")
+        data = self._prepare_windows(historical_bars, self.training_config)
+        if data is None:
             return None
-
-        X_raw, y_raw = DatasetBuilder.create_sliding_windows(
-            returns, lookback=self.lookback_period, horizon=self.training_config.horizon
-        )
-
-        # Split into training and validation sets
-        X_train, y_train, X_val, y_val = (
-            DatasetBuilder.split_train_val_purged_embargoed(
-                X_raw,
-                y_raw,
-                val_ratio=self.training_config.validation_split,
-                horizon=self.training_config.horizon,
-                embargo_pct=self.training_config.embargo_pct,
-            )
-        )
+        X_train, y_train, X_val, y_val = data
 
         # Calculate mean & std from training features only to prevent data leakage
-        n_features = len(feature_cols)
+        n_features = len(self.training_config.feature_cols)
         if len(X_train) > 0:
             X_mean = X_train.mean(axis=(0, 1))
             X_std = X_train.std(axis=(0, 1)) + 1e-8

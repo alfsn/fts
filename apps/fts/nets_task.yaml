@@ -7,7 +7,7 @@ strategies:
       lookback_period: 20
       allow_in_sample: true
       predictor:
-        class_path: "nets.inference.inference.ONNXPredictor"
+        class_path: "trading_bot.modeling.inference.ONNXPredictor"
         params:
           model_path: "models/registry/2f0ef321ee03.onnx"
       output_selector:

@@ -40,7 +40,7 @@ For each decision: who knows it today, and who should?
 | # | Decision |
 |---|---|
 | D1 | No big rewrite and no NautilusTrader. Incremental stacked PRs. |
-| D2 | Order: workbench first (W1, W2, M1, M2, W3, W4), then M3, M4, R1, R2, M8, then the IBKR path (M5, M6, M7, M9). A1 any time after W2. No live trading is planned soon. |
+| D2 | Order: workbench first (W1, W2, M1, M2, W3, W4), then M3, M4, R1, M8, R2 (M8 moved before R2, 2026-11-28), then the IBKR path (M5, M6, M7, M9). A1 any time after W2. No live trading is planned soon. |
 | D3 | **A live session is not a run.** Live trading is an append-only book of the fills IBKR reports. The broker is the source of truth. Live is compared with backtests through an on-demand shadow backtest, joined on the deployment ID. Backtests and live save the same **result shape** (transactions + equity + cash flows) but not the same storage or lifecycle. |
 | D4 | **One ID per deployment** = hash(code commit, model file, config). A retrained model is a new deployment. The UI groups deployments into a **strategy line** (strategy + config without the model). |
 | D5 | Default simulated fill = **next bar's open**. The fill price, slippage and commission are pluggable classes chosen in YAML. The commission model starts with the simplest (per share, IBKR fixed pricing: check the numbers on IBKR's site first). |
@@ -73,8 +73,8 @@ For each decision: who knows it today, and who should?
 | **M3** | Deployment ID | `deployment_id` = hash(commit, model file, config) and `strategy_line_id` = hash(strategy + config without the model). The line, commit and dirty flag go on the run card, and the deployment on each run segment (orders and predictions reach both through `run_id`). The live runner stops making its run ID from a hash of the start time. [Design](#m3-design-deployment-id) | What a version is |
 | **M4** | Configurable fills | One `venue:` key; its simulated kind is `SimVenueSpec` (fractions, no `.get` defaults). `FillPrice` (`NextBarOpen` default, `NextBarClose`), `PriceSlip` (exists), `CommissionModel` (`PerShareCommission`) in `quant_core`. One builder turns the spec into `SimVenue`; the live runner and every backtest use it. The run card keeps the spec. [Design](#m4-design-configurable-fills) | How fills and costs are simulated |
 | **R1** | Forecast maths in `quant_core` | `quant_core.analytics.forecast`: `rank_ic(pred, target)` (NaN when undefined), `ic_se_newey_west(pred, target, horizon)` built on the existing `hac_ols`, fold aggregates and their SE. A `ForecastMetrics` model (`extra="forbid"`, `min_obs`). `evaluator.py` calls these; its Pearson IC and `0.0` fallbacks go. | How IC and its SE are computed |
-| **R2** | One experiment loop | `ExperimentSpec` → builder → `run_experiment(spec)`. `search(base_spec, space, sampler, splitter, objective, aggregate, acceptance)` on Optuna, with the study name including a spec hash. Walk-forward folds, holdout scored once, candidate/rejected. Deletes `sweep_runner.py`, the duplicated parts of `orchestrator.py` and `hparam_search.py`, and `SweepSpec` (a sweep becomes a YAML with `sampler: grid`). Win rate comes from `quant_core` (closed round trips, NaN when none). | How experiments are split, searched, scored and accepted |
-| **M8** | Generic training out of `nets` | Trainer registry, `BaseONNXModelTrainer` and the framework-free training base move to `trading_bot.modeling`. `nets` keeps the torch trainers and architectures. A second ONNX family then plugs in a trainer only. | How models are trained |
+| **R2** | One experiment loop | `ExperimentSpec` → builder → `run_experiment(spec)`. `search(base_spec, space, sampler, splitter, objective, aggregate, acceptance)` on Optuna, with the study name including a spec hash. Walk-forward folds, holdout scored once, candidate/rejected. Deletes `sweep_runner.py`, the duplicated parts of `orchestrator.py` and `hparam_search.py`, and `SweepSpec` (a sweep becomes a YAML with `sampler: grid`). Win rate comes from `quant_core` (closed round trips, NaN when none). One trainer builder from `trading_bot.modeling.get_trainer_and_config`: each family owns its config (sklearn/XGB never get an `NNTrainingConfig`), one constructor contract, no `inspect.signature` sniffing (M8-D11). No trainer calls `FeaturePipeline.fit` yet; R2 fits it per training fold ("Must verify before R2" item 1). | How experiments are split, searched, scored and accepted |
+| **M8** | Generic training out of `nets` | Trainer registry, `BaseONNXModelTrainer` and the framework-free training base move to `trading_bot.modeling`, with the `ONNXPredictor`, the scorer and the selector interfaces. `nets` keeps the model families and architectures. A second ONNX family then plugs in a trainer only. [Design](#m8-design-generic-training-in-trading_botmodeling) | How models are trained |
 | **M5** | `quant_broker` package | `AccountReader` + `Venue` interfaces. The IBKR implementation via `ib_async`, plus the fake IBKR/IOL/Inviu readers and `LocalYamlConnector` moved from `quant_data`. The analyser uses `AccountReader` only. | The IBKR API |
 | **M6** | Live book | IBKR fills saved as `Transaction`s, append-only, tagged with `deployment_id` (IBKR `orderRef`). Reconcile on startup and every bar with `ledger.reconcile`. A quantity break stops trading (D8). Instruments with open orders are skipped. | Where live state lives |
 | **M7** | IBKR paper | One deployment on a paper account, from YAML. | — |
@@ -450,6 +450,108 @@ Known limits:
 6. A `kind: plugin` task loads its handler, and the card keeps its kind and class path, not its params.
 7. A `BacktestSpec` with `kind: plugin` is rejected.
 
+## M8 design: generic training in `trading_bot.modeling`
+
+> Written 2026-11-29 against `5c27a2f` (M3 + R1). Order changed with the user: M8 before R2 (D2).
+
+**In plain words.** Training a model used to mean going through `nets`, the torch plugin: the trainer list, the
+ONNX base trainer, the scorer and the ONNX predictor all lived there. M8 gives the parts that don't need an ML
+library one home, `trading_bot.modeling`. `nets` keeps the model families (torch, sklearn, XGBoost) and their
+architectures. A new ONNX family is a trainer file with `@register_trainer(...)` plus one entry-point line in its
+plugin's `pyproject.toml`; no generic code changes. Close-only and default-transform YAMLs train identical models
+(same scores, weights, graph and metadata, checked against `main`; sklearn/XGB bytes identical). The `*_ohlcv` specs change on purpose (pitfall 7).
+
+**What we found**
+- **Prior art:** `trading_bot.core.training.BaseModelTrainer` (one abstract `train`) already existed; only nets used it.
+- `trading_bot` imported nothing from `nets` or torch, but its `pyproject.toml` depended on `fts-plugin-nets` and
+  `fts-plugin-argentina` (added in `8ce3c14` with no code reason): a packaging cycle, so installing core installed
+  torch (1.1 GB).
+- `trading_bot.core.transforms` imports sklearn, which `trading_bot` didn't declare.
+- `BaseONNXModelTrainer.log_to_tensorboard` used torch's `SummaryWriter`. Only `NNTrainingConfig` has
+  `tensorboard_log_dir`, so in practice only torch trainers reached it.
+- The data prep (matrix → transform → windows → purged split) was copied three times (LR, XGB, the torch base),
+  and the target `y[:, -1, 0]` three times.
+- **The YAML feature pipeline was ignored.** `hparam_search` never passed `features.feature_pipeline`, and the
+  orchestrator dropped it for CNN/RNN/LSTM (no `transform` parameter). The `*_ohlcv` specs trained on
+  `LogReturnTransform()` over all five columns, so their target (column 0) was the **open** log return. The ONNX
+  metadata always recorded the transform actually used, so live inference matched training.
+- Found while fixing it: `hparam_search` built the sklearn/XGB config from the trial's parameters only, so those
+  trainers never got the spec's `feature_cols` or `lookback_period`. The `*_ohlcv` LR/XGB searches trained on
+  close only with a 20-bar lookback, whatever the YAML said (the orchestrator already passed both).
+- Torch's ONNX export records each node's source location (`pkg.torch.onnx.stack_trace`, absolute path), so a
+  torch model's bytes, and its model ID, depend on where the repo is checked out. Weights, graph and metadata don't.
+- `XGBoostTrainer()` without a config raised `NameError` (`XGBoostConfig` wasn't imported). Every caller passed one.
+- No YAML or test `class_path` pointed at `nets.training`; `nets.inference.inference.ONNXPredictor` was the only
+  one that moves. `specs/**` name models by `model_type` only, and those names stay.
+- No trainer calls `FeaturePipeline.fit`, and `to_dict()` saves only constructor parameters (handed to R2).
+
+**Decisions**
+
+| # | Decision |
+|---|---|
+| M8-D1 | M8 comes before R2 (user, 2026-11-28). R2 rewrites the search, the orchestrator and the sweep; M8 moves only generic training. |
+| M8-D2 | Registry = decorator + entry point. `@register_trainer("lstm", config=LSTMConfig)` on each trainer; a plugin declares `[project.entry-points."fts.trainers"]`. The registry loads the group on the first unknown name. A name registered twice by different classes raises; an unknown name raises `ValueError` listing what's registered; a plugin that fails to import raises with its name. |
+| M8-D3 | LinearRegression and XGBoost trainers stay in `nets`: `trading_bot.modeling` imports no ML library. |
+| M8-D4 | `PredictionSignal`, `BaseOutputSelector` and `BaseRegressionOutputSelector` move; the concrete selectors stay in `nets` (their class_paths don't change). |
+| M8-D5 | `orchestrator.py`, `hparam_search.py` and `sweep_runner.py` stay in `nets`; only their imports change (plus D6). |
+| M8-D6 | Fix: the spec's features reach every trainer. `hparam_search` passes the `feature_pipeline`, and gives the sklearn/XGB config the spec's `feature_cols` and `lookback_period` (as the orchestrator does); CNN/RNN/LSTM accept `transform`. Without the second half the OHLCV pipeline would index a one-column matrix and raise. |
+| M8-D7 | Fix: `XGBoostTrainer()` builds with its default config. |
+| M8-D8 | `ONNXPredictor` moves too: the writer (base trainer) and the reader of the model-file metadata share one home. |
+| M8-D9 | One opt-in data-prep helper, `BaseONNXModelTrainer._prepare_windows`, used by all three trainer bases. It rejects a pipeline whose output width differs from `feature_cols`. |
+| M8-D10 | `trading_bot` no longer depends on the plugin packages; the workspace root lists them, so `uv sync` still installs everything. |
+| M8-D11 | Handed to R2: (a) one trainer builder from `get_trainer_and_config`, each family owning its config, no signature sniffing; (b) fitting the feature pipeline (see "Must verify before R2" item 1). |
+
+**Modules** (`apps/fts/src/trading_bot/modeling/`)
+
+| Module | Holds | From |
+|---|---|---|
+| `base.py` | `BaseModelTrainer`, `BaseONNXModelTrainer` (`train` template that adds the ONNX metadata, `_prepare_windows`, a no-op `log_to_tensorboard` hook), `extract_validation_bars` | `core/training.py`, `nets/training/abc.py` |
+| `config.py` | `BaseTrainerConfig` | `nets/models/schemas.py` |
+| `metadata.py` | `ONNXModelMetadata` (custom-metadata round trip, lookahead guard) | `nets/models/schemas.py` |
+| `signals.py` | `PredictionSignal`, `BaseOutputSelector`, `BaseRegressionOutputSelector` | `nets/enums.py`, `nets/output_selectors/abc.py` |
+| `evaluation.py` | `MetricsCalculator`, `selector_summary`, `registry_metrics` (maths in `quant_core`, R1) | `nets/training/evaluator.py` |
+| `registry.py` | `register_trainer`, `get_trainer_and_config`, `trainer_types` | `nets/training/registry.py` |
+| `inference.py` | `ONNXPredictor` | `nets/inference/inference.py` |
+
+Stays in `nets`: `BasePyTorchTrainer` (with the TensorBoard hparams override), `ValidationEvaluator` (torch loop),
+`TimeSeriesDataset`, the five trainers, the architectures and their configs (`NNTrainingConfig`, `CNNConfig`,
+`RNNConfig`, `LSTMConfig`, `XGBoostConfig`), the concrete selectors, `NetsStrategy`, `ConfidenceSizer`, the
+search/sweep code and `spec.py`. No re-export shims.
+
+**Quant pitfalls.**
+Handled:
+1. The fitted state travels with the export. Transforms are stateless today; the fitted scaling lives inside the
+   ONNX graph (torch mean/std from the training windows, sklearn `StandardScaler` fitted on training rows). The
+   pipeline's configuration goes into the `feature_pipeline` metadata, which `ONNXPredictor` rebuilds.
+2. The split is the same purged, embargoed, chronological `DatasetBuilder` function; the helper doesn't change it.
+3. The lookahead guard's `train_end_date` uses the same arithmetic as before.
+4. A pipeline whose output width differs from `feature_cols` raises, so it can't mis-size a torch model or move
+   the target column.
+5. One family can't silently replace another's name in the registry.
+6. Undefined scores stay NaN (the R1 scorer moves unchanged).
+7. With D6 the `*_ohlcv` models predict the **close** log return (column 0 of the YAML pipeline), not the open,
+   and the LR/XGB ones see all five columns over the spec's lookback. Old `*_ohlcv` registry rows aren't
+   comparable (disposable, D15).
+
+Known limits:
+1. `_get_training_metadata` and `extract_validation_bars` assume transformed rows = bars − 1. True for today's
+   pipelines; a pure-ratio pipeline would make the guard one bar too strict (the safe direction).
+2. No trainer calls `FeaturePipeline.fit`, and fitted state isn't serialised, so only stateless transforms work (R2).
+3. The orchestrator and `hparam_search` still sniff trainer signatures and build an `NNTrainingConfig` for every family (R2).
+4. An install of `fts` alone can't run a nets YAML (`PluginLoader` raises ImportError): install the plugin or sync the workspace.
+5. A plugin's entry point registers only after `uv sync`.
+6. `ONNXPredictor`'s class_path changed, so the `strategy_line_id` of every nets task changed once (M3 hashes it).
+7. A torch model's ONNX bytes depend on the checkout path (torch's stack-trace annotations), so the same code
+   trained in two checkouts gives two model IDs. Harmless for deployment IDs (a model file is hashed once it
+   exists), but "same code, same ID" holds only per checkout for torch.
+8. `hparam_search` drops search-space keys its configs don't define (e.g. `min_child_weight` in the XGBoost
+   specs) without a warning (R2's spec validation).
+
+**Tests.** The moves add no tests; existing tests only change import paths. The fixes add two: `XGBoostTrainer()`
+builds with its default config, and a search (LSTM and LinearRegression) over a spec with the OHLCV
+`feature_pipeline` and a 10-bar lookback registers a model whose ONNX metadata records both. Both fail on `main`. The guards add `tests/unit/test_spec_components.py`: every `class_path` in
+`specs/` and `nets_task.yaml` loads, and every `model_type` is registered.
+
 ## Search config (R2, sketch)
 
 ```yaml
@@ -510,8 +612,8 @@ acceptance:
 
 ## Must verify before R2
 
-1. **`FeaturePipeline` is fitted on the training fold only** (`trading_bot/core/transforms.py`, `fit` at line 145). If a scaler sees test data, every walk-forward score leaks.
-2. The ONNX export carries the fitted pipeline (`predictor.pipeline` in `sweep_runner.py`), so live inference uses training-fold statistics.
+1. **`FeaturePipeline` is fitted on the training fold only** (`trading_bot/core/transforms.py`, `fit` at line 145). If a scaler sees test data, every walk-forward score leaks. **No trainer ever calls `FeaturePipeline.fit`** (found in M8): today's transforms are stateless, and `to_dict()` saves only constructor parameters, so a stateful transform (e.g. a z-score) would never be fitted and its fitted state wouldn't travel with the ONNX export. R2 fits the pipeline on each training fold only and stores the fitted state in the model metadata.
+2. The ONNX export carries the fitted pipeline (`predictor.pipeline` in `sweep_runner.py`), so live inference uses training-fold statistics. (M8: it carries the pipeline's configuration; the fitted scaling lives inside the ONNX graph.)
 3. IBKR fixed per-share pricing numbers, from IBKR's site. Read 2026-11-28 for M4: USD 0.005/share, min 1.00, max 1% of value ([M4 design](#m4-design-configurable-fills)).
 4. **The target matches the fill rule.** With `NextBarOpen` and delay k, a signal at bar t's close fills at bar t+k's open, so the target the model learns (and the IC that scores it) should start there, not at close t. Otherwise the search rewards a return the strategy can't capture. Raised before in `docs/fts/presentation.md` §17 ("Target Realism"). Owned by T1: [targets-and-positions.md](targets-and-positions.md).
 
@@ -563,7 +665,7 @@ can't quietly undo it. A guard arrives **in the PR that makes it true**; adding 
 | M4 | Text test: no `execution_price_source`, `execution_delay_bars`, `execution_delay_k`, `slippage_bps`, `slippage_pct`, `SimulatedExecutionHandler`, `KBarExecuteDelay`, `ExecutionSpec`, `build_sim_venue` or `default_paper_execution` in `trading_bot/`, `plugins/`, the notebooks or the specs, and none of those nor `execution_handler:` in the fts READMEs, `docs/architecture` or `DUMB_HOW_TO_USE.md`; `SimVenue(` only in `trading_bot/execution/build.py`. Spec test: no fts YAML has a top-level `execution:` or `execution_handler:`, every `venue:` block loads through `VenueSpec` (`extra="forbid"`), and no YAML `class_path` names a simulated venue | test |
 | R1 | Text test: no `corrcoef`, `spearmanr`, `pearsonr`, `.corr(` or `.corrwith(` in `trading_bot/` or `plugins/` (IC maths only in `quant_core`) | test |
 | R2 | `optuna` is imported only by the search module (`ignore_imports` lists nothing else); `sweep_runner`, `SweepSpec` and `run_model_backtest` don't exist (text test) | contract + test |
-| M8 | `trading_bot` never imports `nets` (core doesn't know the plugin); `trading_bot.modeling` never imports `torch` | contracts |
+| M8 | `trading_bot` never imports `nets`, `plugins` or `torch`, indirect imports included (core doesn't know the plugin); `trading_bot.modeling` never imports `torch`, `sklearn`, `xgboost`, `skl2onnx`, `onnxmltools`, `tensorboard` or `optuna` itself (`allow_indirect_imports`: `core.transforms` builds on sklearn); `trading_bot.modeling` joins the M1 contract's sources. Test (`tests/unit/test_spec_components.py`): every `class_path` in `specs/` and `nets_task.yaml` loads and every `model_type` is registered | contracts + test |
 | M5 | `quant_broker` may import `quant_core` only; `quant_core`/`quant_data`/`quant_ui` never import `quant_broker`; `ib_async` only in `quant_broker`'s IBKR module; `portfolio_analyser` imports the reader side only, never the `Venue` (order) module | contracts |
 | M6 | Only the live-book module imports the live-book tables; text test: the live book has no delete or update of fill rows (append-only) | contract + test |
 | A1 | `portfolio_analyser` still ↛ `trading_bot` (the W1 contract covers it; the what-if uses `quant_core` only) | — |
