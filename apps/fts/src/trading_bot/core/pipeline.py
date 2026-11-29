@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..data_ingestion.engine import DataIngestionEngine
 from ..execution.engine import ExecutionEngine
+from ..modeling.metadata import LookaheadViolationError
 from ..risk_management.manager import RiskManager
 from ..risk_management.portfolio import Portfolio
 from ..strategy.engine import StrategyEngine
@@ -32,6 +33,7 @@ class TradingPipeline:
         execution: ExecutionEngine,
         portfolio: Portfolio,
         prediction_logger: Optional[Any] = None,
+        raise_on_error: bool = False,
     ) -> None:
         """
         Initializes the pipeline with injected core components.
@@ -42,11 +44,14 @@ class TradingPipeline:
         self.execution = execution
         self.portfolio = portfolio
         self.prediction_logger = prediction_logger
+        self.raise_on_error = raise_on_error
 
     def execute_single_tick(
         self,
         db: Optional[Session] = None,
         ingestion_output: Optional[IngestionEngineOutput] = None,
+        *,
+        raise_on_error: Optional[bool] = None,
     ) -> None:
         """
         Executes one complete pass of the trading bot pipeline.
@@ -60,6 +65,7 @@ class TradingPipeline:
         :param ingestion_output: Optional pre-fetched or simulated ingestion data.
         """
         logger.debug("--- Starting pipeline tick ---")
+        strict = self.raise_on_error if raise_on_error is None else raise_on_error
         try:
             # Step 1: Ingest Data
             if ingestion_output is None:
@@ -73,7 +79,9 @@ class TradingPipeline:
                 self.execution.on_tick(ingestion_output, db)
 
             # Step 2: Generate Strategy Signals
-            signals = self.strategy.process_data_tick(ingestion_output)
+            signals = self.strategy.process_data_tick(
+                ingestion_output, raise_on_error=strict
+            )
             if self.prediction_logger and signals:
                 self.prediction_logger.log_predictions(signals)
 
@@ -116,8 +124,12 @@ class TradingPipeline:
                         f"Signal for {signal.instrument_id} rejected by risk manager."
                     )
 
+        except LookaheadViolationError:
+            raise
         except Exception as e:
             logger.error(
                 f"Critical error during pipeline execution: {e}", exc_info=True
             )
+            if strict:
+                raise
         logger.debug("--- Finished pipeline tick ---")

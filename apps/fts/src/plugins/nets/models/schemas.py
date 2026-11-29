@@ -1,11 +1,13 @@
 from typing import List, Literal, Optional
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 from trading_bot.modeling import BaseTrainerConfig
 
 
 class NNTrainingConfig(BaseTrainerConfig):
     """Configuration for neural network training loops and TensorBoard monitoring."""
+
+    model_config = ConfigDict(extra="forbid")
 
     epochs: int = Field(default=10, ge=1, description="Number of training epochs")
     batch_size: int = Field(default=32, ge=1, description="Training batch size")
@@ -40,6 +42,8 @@ class NNTrainingConfig(BaseTrainerConfig):
 class CNNConfig(NNTrainingConfig):
     """Configuration for Convolutional Neural Network architectures."""
 
+    model_config = ConfigDict(extra="forbid")
+
     out_channels: List[int] = Field(
         default_factory=lambda: [16, 32],
         description="Number of output channels for each conv layer",
@@ -62,6 +66,8 @@ class CNNConfig(NNTrainingConfig):
 class RNNConfig(NNTrainingConfig):
     """Configuration for Recurrent Neural Network (Elman RNN) architectures."""
 
+    model_config = ConfigDict(extra="forbid")
+
     hidden_dim: int = Field(
         default=32, ge=1, description="Hidden dimension size for the recurrent layer"
     )
@@ -77,6 +83,8 @@ class RNNConfig(NNTrainingConfig):
 class LSTMConfig(NNTrainingConfig):
     """Configuration for Long Short-Term Memory Network architectures."""
 
+    model_config = ConfigDict(extra="forbid")
+
     hidden_dim: int = Field(
         default=32, ge=1, description="Hidden dimension size for the LSTM layer"
     )
@@ -91,6 +99,8 @@ class LSTMConfig(NNTrainingConfig):
 
 class XGBoostConfig(BaseTrainerConfig):
     """Configuration for XGBoost Regressor model training."""
+
+    model_config = ConfigDict(extra="forbid")
 
     n_estimators: int = Field(default=100, ge=1, description="Number of boosting trees")
     max_depth: int = Field(

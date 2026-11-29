@@ -9,6 +9,9 @@ canceling, and monitoring orders on a specific exchange.
 """
 
 from abc import ABC, abstractmethod
+from typing import Optional
+
+from quant_core.price_points import PricePoint
 
 from ..core.schemas import ExecutionResult, OrderRequest
 
@@ -43,6 +46,12 @@ class BaseExecutionHandler(ABC):
         By default, execution handlers are assumed to be live.
         """
         return False
+
+    @property
+    def fill(self) -> Optional[PricePoint]:
+        """The price point a market order fills at (T1), when fts knows it:
+        the simulator's ``SimVenueSpec.fill``. None for a plugin venue."""
+        return None
 
     def venue_record(self) -> dict:
         """What the run card keeps of this venue (M4): a plugin's kind and

@@ -54,8 +54,10 @@ Converts model predictions into unified signals and confidence.
 
 ### `BaseModelTrainer` (`trading_bot.modeling`)
 Standardized interfaces for offline training and ONNX export. `BaseONNXModelTrainer.train` stamps the training
-dates, lookback, horizon and feature pipeline into the exported file, and `_prepare_windows` gives every family the
-same windows and purged split. The plugin's trainers:
+dates, lookback, target and feature pipeline into the exported file, and `_prepare_windows` gives every family the
+same windows and purged split. Each window ends on its signal bar t and its label is the config's `target`
+(`quant_core.price_points.TargetSpec`, from `quant_core.analytics.target_returns`; fill to fill by default), never a
+column of the features. A model file without a target is refused. The plugin's trainers:
 *   **`LinearRegressionTrainer`**: Baseline statistical model.
 *   **`XGBoostTrainer`**: Gradient boosting for non-linear patterns.
 *   **`CNNTrainer`**: Convolutional Neural Network for sequence/pattern recognition.
@@ -162,8 +164,7 @@ sizing_strategy:
 # Where orders go: the simulator and its fill rules (trading_bot.execution.spec.SimVenueSpec)
 venue:
   kind: simulated
-  delay_bars: 1
-  fill_price: {kind: next_bar_open}
+  fill: {field: open, offset: 1}  # the model's target must start at this price point
   slippage: {kind: flat, fraction: 0.001}
   commission: {kind: fraction_of_value, fraction: 0.001}
 ```

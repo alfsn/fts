@@ -40,6 +40,16 @@ def interval_to_timedelta(interval: str) -> timedelta:
     return int(value) * _UNITS[unit]
 
 
+def bar_end(start: datetime, interval: str) -> datetime:
+    """When a bar that opens at ``start`` ends: the start of the next period.
+    Months are calendar months (ccxt '1M', yfinance '1mo'), not 30 days."""
+    digits = len(interval) - len(interval.lstrip("0123456789"))
+    value, unit = interval[:digits], interval[digits:]
+    if unit in ("M", "mo", "MO", "Mo") and value:
+        return (pd.Timestamp(start) + pd.DateOffset(months=int(value))).to_pydatetime()
+    return start + interval_to_timedelta(interval)
+
+
 class GapRule(ABC):
     """The longest hole a cached series of ``interval`` bars may have."""
 

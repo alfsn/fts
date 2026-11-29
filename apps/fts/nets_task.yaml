@@ -23,9 +23,9 @@ sizing_strategy:
 #   venue: {kind: plugin, class_path: "...", params: {...}}
 venue:
   kind: simulated
-  delay_bars: 1                 # a signal on bar t fills on bar t+1
-  fill_price:
-    kind: next_bar_open         # or next_bar_close; next_bar_open if left out
+  # A signal on bar t fills at bar t+1's open (the default if left out). The
+  # model's target must start there: {close, 1} needs a model trained on it.
+  fill: {field: open, offset: 1}  # field open or close, offset >= 1
   slippage:
     kind: flat
     fraction: 0.0               # against the trader on both sides (0.001 = 0.1%)

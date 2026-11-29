@@ -62,6 +62,8 @@ the target assumes.
 | T1-D8 | **The target is required in the model metadata** (user). `ONNXModelMetadata` gains `target: TargetSpec`; the horizon comes from it. A model without one is refused: `dev.db` was wiped 2026-11-28, so there is nothing old to support. The target is in the model file, so it is in the `deployment_id` with no new hashing. |
 | T1-D9 | **The registry and the Models page show the target** (user). An IC on close to close and one on fill to fill are not comparable: scores are compared only between models with the same target. |
 | T1-D10 | **Mismatch check** (user): every run (backtest, paper, live) compares the model's `target.entry` with the venue's `fill`, and the target's exit field with the fill's field. A mismatch **refuses the run** (user) unless the run's spec marks it deliberate (e.g. `allow_target_mismatch: true`, for a venue sensitivity test); either way the result goes on the run card. A silent mismatch is the failure T1 exists to prevent. |
+| T1-D11 | `_prepare_windows` checks `len(returns) >= lookback + max_offset` (not `lookback + 1`), returning `None` cleanly before empty window slicing when `horizon > 1`. |
+| T1-D12 | `BaseTrainerConfig` and concrete ML config schemas (`NNTrainingConfig`, `CNNConfig`, `RNNConfig`, `LSTMConfig`, `XGBoostConfig`) set `model_config = ConfigDict(extra="forbid")` alongside `TargetSpec`, so misspelled or misplaced hyperparameters fail loudly instead of being silently dropped. |
 
 **Known limits**
 1. Total-return targets, but the backtest Portfolio pays no dividends yet (user: accepted, dividends come soon;
@@ -78,7 +80,7 @@ the target assumes.
 **Tests**
 - On a fixture of bars, the default target equals `log(open[t+1+h] / open[t+1])`, and close to close equals
   `log(close[t+h] / close[t])`, for h = 1 and h = 3 (h = 3 fails on today's code).
-- A `{close, 1}` fill is stamped at the bar's end.
+- A `{close, 1}` fill is stamped at the last instant of the bar's period (end − 1 µs; calendar months), so a daily close keeps its date. The exchange's session close needs a calendar (backlog: exchange calendars).
 - A backtest whose venue fill differs from the model's entry is refused; with `allow_target_mismatch: true` it runs and records the mismatch on the run card.
 
 ## P1 design: position policy
@@ -97,6 +99,8 @@ one small class behind one interface, so a new rule never changes the others.
 | P1-D6 | **Per-order minimum fees: accept and warn** (user). h slices pay h commission minimums (IBKR: 1.00 each). The sizer warns when a slice is below the size where the minimum stops dominating. |
 | P1-D7 | The policy is a strategy setting, so it is part of the `strategy_line_id` (the version), not of execution. |
 | P1-D8 | Before R2 (user): R2 accepts models on results the policy changes. |
+| P1-D9 | **Allocation cap on target exposure:** rewrite `RiskManager._passes_risk_checks` Check 4 around the post-trade absolute exposure (`abs(new_position_value) / total_equity <= max_allocation_per_market`), so exposure-reducing `SELL` orders on longs are never blocked and short positions cannot bypass the cap. |
+| P1-D10 | **Fix `KellyCriterionSizer` (keep, do not delete):** fix binary-contract sizing (SELL share count `amount_quote / (1 - price)`, signal-confidence semantics vs. `P(YES)`, and upper price guard `< 1.0`), and design bar-based continuous Kelly sizing for stocks/crypto (when `order_book` is `None`) with an explicit source for the risk-to-reward / payoff ratio (e.g. predicted return vs. EWMA volatility or stop/target levels). |
 
 **Tests**
 - `UntilSignalFlips`: BUY, BUY, BUY gives one entry, not three.

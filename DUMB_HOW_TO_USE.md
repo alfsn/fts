@@ -53,6 +53,8 @@ uv run python -m nets.training.hparam_search --spec specs/train/BTCUSDT/lstm_hpa
 ```
 *(This exports ONNX model files to `apps/fts/models/registry/trials/`, TensorBoard logs to `apps/fts/runs/optuna/`, and saves the candidate models in `apps/fts/dev.db`.)*
 
+Each model predicts a **target**: the log return between two price points of the bars after the signal bar t, on total-return prices. By default it is fill to fill, `target: {entry: {field: open, offset: 1}, exit: {field: open, offset: 2}}` (buy at the next open, sell at the open after), which is what a trade on the default venue earns. Set `target:` in a training or sweep spec to change it, e.g. close to close over 3 bars: `{entry: {field: close, offset: 0}, exit: {field: close, offset: 3}}`. The target is saved in the model file and shown in the registry; compare ICs only between models with the same target.
+
 ---
 
 ## Step 4: Promote the Smartest Brain 🎓
@@ -78,7 +80,7 @@ uv run python -m trading_bot --config nets_task.yaml
 
 The backtest's `data_reader` needs an `interval` (e.g. `"30m"`), the same one the model was trained on. A symbol cached at two intervals is two separate series.
 
-The task's `venue:` block says where orders go. With `kind: simulated` it gives the simulator's fill rules: `delay_bars` (a signal on bar t fills on bar t+1 with `1`), `fill_price` (`next_bar_open`, the default, or `next_bar_close`), `slippage` and `commission`, as fractions (`0.001` = 0.1%). `nets_task.yaml` shows a crypto fee and, commented out, IBKR's per-share pricing for stocks. A handler loaded by class path uses `venue: {kind: plugin, class_path: ..., params: ...}` instead. Backtest and sweep specs accept only `kind: simulated`. The run card saves the `venue` block (a plugin's kind and class path only, never its params), so runs with different fill rules can be told apart.
+The task's `venue:` block says where orders go. With `kind: simulated` it gives the simulator's fill rules: `fill`, a price point (`{field: open, offset: 1}`, the default, fills a signal on bar t at bar t+1's open; `field` is `open` or `close`, `offset` at least 1; a close fill is stamped at the last instant of the bar's period, so a daily close keeps its date, and needs bars with an interval), then `slippage` and `commission`, as fractions (`0.001` = 0.1%). `nets_task.yaml` shows a crypto fee and, commented out, IBKR's per-share pricing for stocks. A handler loaded by class path uses `venue: {kind: plugin, class_path: ..., params: ...}` instead. Backtest and sweep specs accept only `kind: simulated`. The run card saves the `venue` block (a plugin's kind and class path only, never its params), so runs with different fill rules can be told apart. Before a run starts, the model's target must start at the venue's fill (and exit at the same field): a model trained on `open[t+1]` won't run on a venue that fills at the close. Add `allow_target_mismatch: true` at the top of the task (or sweep) YAML to run it anyway as a deliberate venue test; the run card records the check (`runs.target_check`). A sweep spec is checked when it loads, before any model trains.
 
 > [!NOTE]
 > Want to see how you did? Check `apps/fts/runs/reports/` — backtests export standalone interactive `.html` reports you can open directly in your browser.

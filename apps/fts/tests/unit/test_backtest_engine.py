@@ -172,7 +172,6 @@ def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
     only cash flow is the deposit, and the run card holds the SimVenueSpec."""
     spec = SimVenueSpec(
         kind="simulated",
-        delay_bars=1,
         slippage=FlatPriceSlip(fraction=0.0),
         commission=FractionOfValueCommission(fraction=0.001),
     )
@@ -217,7 +216,6 @@ def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
 def _sim_spec(commission):
     return SimVenueSpec(
         kind="simulated",
-        delay_bars=1,
         slippage=FlatPriceSlip(fraction=0.0),
         commission=FractionOfValueCommission(fraction=commission),
     )
@@ -247,6 +245,50 @@ def test_runs_that_differ_only_in_costs_get_their_own_run_id_and_label(
 
     labels = {_fill_rule(_sim_spec(c).model_dump(mode="json")) for c in (0.0, 0.001)}
     assert len(labels) == 2
+
+
+def test_a_target_that_does_not_start_at_the_fill_is_refused_unless_allowed(
+    sql_db_session: Session,
+):
+    """T1: a model trained fill to fill on open[t+1] can't trade on a venue that
+    fills at the close. The run is refused before any row is written; with
+    allow_target_mismatch it runs and the card records the mismatch."""
+    from quant_core.price_points import TargetSpec
+    from trading_bot.modeling.targets import TargetMismatchError
+
+    t0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    close_fill = SimVenueSpec(
+        kind="simulated",
+        fill={"field": "close", "offset": 1},
+        slippage=FlatPriceSlip(fraction=0.0),
+        commission=FractionOfValueCommission(fraction=0.0),
+    )
+
+    def engine(allow):
+        pipeline = _pipeline(Portfolio(initial_balance=10000.0), "AAPL")
+        pipeline.strategy.strategies[0].target = TargetSpec.fill_to_fill(1)
+        pipeline.execution.handler = build_venue(close_fill)
+        reader = DummyDataReader("AAPL", [create_mock_tick(t0, "AAPL", 100.0)])
+        return BacktestEngine(
+            pipeline=pipeline,
+            data_reader=reader,
+            db=sql_db_session,
+            instrument_id="AAPL",
+            allow_target_mismatch=allow,
+        )
+
+    with pytest.raises(TargetMismatchError, match="close"):
+        engine(allow=False).run(run_id="t1_refused")
+    assert load_record(sql_db_session, "t1_refused", predictions=False) is None
+
+    engine(allow=True).run(run_id="t1_allowed")
+    header = load_record(sql_db_session, "t1_allowed", predictions=False).header
+    assert header.target_check == {
+        "target": "open[t+1]→open[t+2]",
+        "fill": "close[t+1]",
+        "matches": False,
+        "allowed": True,
+    }
 
 
 def test_backtest_result_metrics_calculation():
@@ -561,7 +603,9 @@ def test_a_missing_fill_row_fails_the_run(sql_db_session):
 
 def test_a_run_that_never_prices_or_trades_returns_an_empty_result(sql_db_session):
     """No ticks: no equity, no fills. The check passes (flat, cash untouched)
-    instead of crashing on a missing first timestamp."""
+    instead of crashing on a missing first timestamp, and undefined metrics are NaN."""
+    import math
+
     pipeline = _pipeline(Portfolio(initial_balance=10000.0), "BTC/USDT")
     engine = BacktestEngine(
         pipeline=pipeline,
@@ -572,6 +616,9 @@ def test_a_run_that_never_prices_or_trades_returns_an_empty_result(sql_db_sessio
     result = engine.run(run_id="empty")
     assert result.equity_curve == []
     assert result.record.fills == []
+    assert math.isnan(result.sharpe_ratio)
+    assert math.isnan(result.total_return_pct)
+    assert math.isnan(result.max_drawdown_pct)
 
 
 def test_a_run_id_is_never_reused_without_clearing(sql_db_session):
@@ -704,3 +751,81 @@ def test_two_runs_can_reuse_an_order_id():
         db.commit()
         assert db.scalar(select(func.count()).select_from(TradeLog)) == 1
         assert db.scalar(select(func.count()).select_from(OrderLog)) == 1
+
+
+@pytest.mark.parametrize(
+    "exc_cls,msg",
+    [
+        (RuntimeError, "strategy bug"),
+        (
+            __import__(
+                "trading_bot.modeling", fromlist=["LookaheadViolationError"]
+            ).LookaheadViolationError,
+            "Lookahead Guardrail Violation",
+        ),
+    ],
+)
+def test_real_pipeline_strategy_crash_and_lookahead_abort_and_delete_run(
+    sql_db_session, exc_cls, msg
+):
+    """With a real TradingPipeline + StrategyEngine (not mocked), both strategy bugs
+    and lookahead guardrail violations must abort the backtest and delete all rows."""
+    from trading_bot.execution.engine import ExecutionEngine
+    from trading_bot.risk_management.manager import RiskManager
+    from trading_bot.risk_management.sizing.fixed_amount import FixedAmountSizer
+    from trading_bot.strategy.abc import BaseStrategy
+    from trading_bot.strategy.engine import StrategyEngine
+
+    class CrashingStrategy(BaseStrategy):
+        @property
+        def name(self) -> str:
+            return "crashing_strat"
+
+        def evaluate(self, data):
+            raise exc_cls(msg)
+
+    instrument_id = "BTC/USDT"
+    t0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    ticks = [create_mock_tick(t0, instrument_id, 50000.0)]
+
+    portfolio = Portfolio(initial_balance=10000.0)
+    venue = build_venue(
+        SimVenueSpec(
+            kind="simulated",
+            slippage=FlatPriceSlip(fraction=0.0),
+            commission=FractionOfValueCommission(fraction=0.0),
+        )
+    )
+    exec_engine = ExecutionEngine(
+        execution_handler=venue,
+        portfolio=portfolio,
+        recorder=SqlRunRecorder(run_id="real_crash", kind="backtest"),
+    )
+    risk = RiskManager(
+        portfolio=portfolio,
+        sizer=FixedAmountSizer(default_amount_quote=1000.0),
+        venue=venue,
+    )
+    pipeline = TradingPipeline(
+        ingestion=MagicMock(),
+        strategy=StrategyEngine(strategies=[CrashingStrategy()]),
+        risk=risk,
+        execution=exec_engine,
+        portfolio=portfolio,
+    )
+    engine = BacktestEngine(
+        pipeline=pipeline,
+        data_reader=DummyDataReader(instrument_id, ticks),
+        db=sql_db_session,
+        instrument_id=instrument_id,
+    )
+
+    with pytest.raises(exc_cls, match=msg):
+        engine.run(run_id="real_crash")
+    for table in RUN_TABLES:
+        n = sql_db_session.scalar(
+            select(func.count())
+            .select_from(table)
+            .where(table.c.run_id == "real_crash")
+        )
+        assert n == 0, table.name

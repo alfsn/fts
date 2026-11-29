@@ -8,7 +8,7 @@ from .base import BaseModelTrainer, BaseONNXModelTrainer, extract_validation_bar
 from .config import BaseTrainerConfig
 from .evaluation import MetricsCalculator, registry_metrics, selector_summary
 from .inference import ONNXPredictor
-from .metadata import ONNXModelMetadata
+from .metadata import LookaheadViolationError, ONNXModelMetadata
 from .registry import get_trainer_and_config, register_trainer, trainer_types
 from .signals import BaseOutputSelector, BaseRegressionOutputSelector, PredictionSignal
 
@@ -18,6 +18,7 @@ __all__ = [
     "BaseOutputSelector",
     "BaseRegressionOutputSelector",
     "BaseTrainerConfig",
+    "LookaheadViolationError",
     "MetricsCalculator",
     "ONNXModelMetadata",
     "ONNXPredictor",

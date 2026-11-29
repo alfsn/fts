@@ -9,6 +9,7 @@ from typing import Optional, Union
 import optuna
 import yaml
 from nets.models import NNTrainingConfig
+from quant_core.price_points import TargetSpec
 from quant_data.db import MarketDataRepository
 from trading_bot.config import settings
 from trading_bot.core.bars import load_research_bars
@@ -90,9 +91,10 @@ def run_hparam_search(
     end_dt = parse_datetime_param(end_date) or spec.dates.end_date
 
     with CacheSessionLocal() as cache_db:
-        bar_schemas = load_research_bars(
+        research = load_research_bars(
             MarketDataRepository(cache_db), instrument_id, interval, start_dt, end_dt
-        ).bars
+        )
+    bar_schemas = research.bars
     if not bar_schemas:
         raise ValueError(
             f"No bar data found in the price cache for market {instrument_id}"
@@ -129,6 +131,7 @@ def run_hparam_search(
             settings.RUNS_DIR, "optuna", spec.study.study_name, run_id
         )
         train_params["feature_cols"] = spec.features.feature_cols
+        train_params["target"] = spec.target
         train_params["validation_split"] = 0.2
         training_config = NNTrainingConfig(**train_params)
 
@@ -144,6 +147,7 @@ def run_hparam_search(
             # as in the orchestrator; the torch trainers read training_config.
             model_params["feature_cols"] = spec.features.feature_cols
             model_params["lookback_period"] = spec.features.lookback_period
+            model_params["target"] = spec.target
         model_config = config_cls(**model_params)
         trainer_kwargs = {}
         if pipeline_spec and "transform" in sig.parameters:
@@ -163,7 +167,7 @@ def run_hparam_search(
             )
 
         # Train model
-        onnx_bytes = trainer.train(bar_schemas)
+        onnx_bytes = trainer.train(bar_schemas, actions=research.actions)
         if not onnx_bytes:
             raise optuna.TrialPruned("Training failed or returned empty bytes.")
 
@@ -189,7 +193,7 @@ def run_hparam_search(
                     model_type=model_type,
                     instrument_id=instrument_id,
                     interval=interval,
-                    horizon=training_config.horizon,
+                    target=training_config.target,
                     onnx_path=onnx_filename,
                     hyperparameters={
                         **trial_params,
@@ -228,7 +232,7 @@ def get_scored_models(
     model_type: str = None,
     instrument_id: str = None,
     interval: str = None,
-    horizon: int = None,
+    target: Optional[TargetSpec] = None,
     weight_ic: float = 0.4,
     weight_da: float = 0.4,
     weight_val_loss: float = 0.2,
@@ -241,6 +245,10 @@ def get_scored_models(
     Its hit rate counts when defined; when not, the score uses the other two
     with their weights rescaled. Unscored models are listed after the ranked
     ones with ``composite_score`` NaN and an ``unscored_reason``.
+
+    Models with different targets are never ranked together (T1): an IC on
+    close to close and one on fill to fill are not comparable. Pass ``target``
+    when the registry holds more than one.
     """
     import json
 
@@ -255,12 +263,18 @@ def get_scored_models(
         query = query.filter(ModelRegistryLog.instrument_id == instrument_id)
     if interval:
         query = query.filter(ModelRegistryLog.interval == interval)
-    if horizon is not None:
-        query = query.filter(ModelRegistryLog.horizon == horizon)
+    if target is not None:
+        query = query.filter(ModelRegistryLog.target == target.label)
 
     df_models = pd.read_sql(query.statement, db_session.bind)
     if df_models.empty:
         return df_models
+    targets = sorted(df_models["target"].unique())
+    if len(targets) > 1:
+        raise ValueError(
+            f"The matching models have different targets {targets}; their scores "
+            "are not comparable. Pass `target` to rank one of them."
+        )
 
     def stored(metrics_raw) -> dict:
         if isinstance(metrics_raw, str):

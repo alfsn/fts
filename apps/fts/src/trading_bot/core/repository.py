@@ -5,6 +5,8 @@ import math
 from datetime import datetime
 from typing import Optional, Sequence
 
+from quant_core.price_points import TargetSpec
+
 from .models import ModelRegistryLog, TimeSeriesDataset
 
 logger = logging.getLogger(__name__)
@@ -47,7 +49,7 @@ class ModelRepository(BaseRepository):
         model_type: str,
         instrument_id: str,
         interval: str,
-        horizon: int,
+        target: TargetSpec,
         onnx_path: str,
         hyperparameters: dict,
         metrics: dict,
@@ -76,7 +78,8 @@ class ModelRepository(BaseRepository):
             model_type=model_type,
             instrument_id=instrument_id,
             interval=interval,
-            horizon=horizon,
+            horizon=target.horizon,
+            target=target.label,
             onnx_path=onnx_path,
             hyperparameters=hyperparameters,
             metrics=metrics,
@@ -91,7 +94,7 @@ class ModelRepository(BaseRepository):
         model_type: str,
         instrument_id: str,
         interval: str,
-        horizon: int,
+        target: TargetSpec,
         feature_cols: Optional[Sequence[str]] = None,
     ) -> Optional[ModelRegistryLog]:
         """Fetches the active 'production' model matching the logical signature and optional feature_cols."""
@@ -101,7 +104,7 @@ class ModelRepository(BaseRepository):
                 model_type=model_type,
                 instrument_id=instrument_id,
                 interval=interval,
-                horizon=horizon,
+                target=target.label,
                 status="production",
             )
             .order_by(ModelRegistryLog.created_at.desc())
@@ -129,7 +132,7 @@ class ModelRepository(BaseRepository):
         model_type: str,
         instrument_id: str,
         interval: Optional[str] = None,
-        horizon: Optional[int] = None,
+        target: Optional[TargetSpec] = None,
         feature_cols: Optional[Sequence[str]] = None,
     ) -> Optional[ModelRegistryLog]:
         """Fetches the latest candidate model matching the logical signature and optional feature_cols."""
@@ -140,8 +143,8 @@ class ModelRepository(BaseRepository):
         )
         if interval:
             query = query.filter_by(interval=interval)
-        if horizon:
-            query = query.filter_by(horizon=horizon)
+        if target:
+            query = query.filter_by(target=target.label)
 
         query = query.order_by(ModelRegistryLog.created_at.desc())
         candidates = query.all()
@@ -197,7 +200,7 @@ class ModelRepository(BaseRepository):
             model_type=model.model_type,
             instrument_id=model.instrument_id,
             interval=model.interval,
-            horizon=model.horizon,
+            target=model.target,
             status="production",
         ).update({"status": "archived"})
 
@@ -211,7 +214,7 @@ class ModelRepository(BaseRepository):
                 ModelRegistryLog.model_type == model.model_type,
                 ModelRegistryLog.instrument_id == model.instrument_id,
                 ModelRegistryLog.interval == model.interval,
-                ModelRegistryLog.horizon == model.horizon,
+                ModelRegistryLog.target == model.target,
                 ModelRegistryLog.model_id != model_id,
                 ModelRegistryLog.status == "candidate",
             )

@@ -5,6 +5,7 @@ import pytest
 from nets.output_selectors import DynamicThresholdClassifier, SimpleThresholdClassifier
 from quant_core.enums import AssetType, BarType, Geography
 from quant_core.models import CashBalance, TradFiDetails
+from quant_core.price_points import TargetSpec
 from trading_bot.core.schemas import BarData
 from trading_bot.core.transforms import LogReturnTransform
 from trading_bot.modeling import PredictionSignal
@@ -187,7 +188,7 @@ def test_sklearn_trainers(tmp_path):
         config=BaseTrainerConfig(
             validation_split=0.2,
             embargo_pct=0.01,
-            horizon=1,
+            target=TargetSpec.fill_to_fill(1),
         ),
     )
     onnx_bytes_lr = lr_trainer.train(bars)
@@ -200,7 +201,7 @@ def test_sklearn_trainers(tmp_path):
         config=BaseTrainerConfig(
             validation_split=0.2,
             embargo_pct=0.01,
-            horizon=1,
+            target=TargetSpec.fill_to_fill(1),
         ),
     )
     onnx_bytes_xgb = xgb_trainer.train(bars)
@@ -245,8 +246,16 @@ def test_onnx_predictor_shaping():
 
     from trading_bot.modeling import ONNXPredictor
 
-    # Mock ort.InferenceSession
+    # Mock ort.InferenceSession with required ONNX metadata
     mock_session = MagicMock()
+    mock_session.get_modelmeta.return_value.custom_metadata_map = {
+        "train_start_date": "2026-01-01T00:00:00+00:00",
+        "train_end_date": "2026-02-01T00:00:00+00:00",
+        "lookback_period": "10",
+        "target": TargetSpec.fill_to_fill(1).model_dump_json(),
+        "val_ratio": "0.2",
+    }
+    mock_session.run.return_value = [np.array([[0.01]], dtype=np.float32)]
 
     # Mock get_inputs
     mock_input = MagicMock()
@@ -263,7 +272,8 @@ def test_onnx_predictor_shaping():
 
     # Pass a 2D array of (lookback, features) = (10, 2)
     dummy_input = np.ones((10, 2))
-    predictor.predict(dummy_input)
+    out = predictor.predict(dummy_input)
+    assert float(out.ravel()[0]) == pytest.approx(0.01)
 
     # Check that session.run was called with shape (1, 2, 10)
     called_inputs = mock_session.run.call_args[0][1]
@@ -304,7 +314,7 @@ def test_multidimensional_training(tmp_path):
         feature_cols=["close", "volume"],
         validation_split=0.2,
         embargo_pct=0.01,
-        horizon=1,
+        target=TargetSpec.fill_to_fill(1),
     )
 
     lr_trainer = LinearRegressionTrainer(
@@ -325,7 +335,7 @@ def test_multidimensional_training(tmp_path):
         feature_cols=["close", "volume"],
         validation_split=0.2,
         embargo_pct=0.01,
-        horizon=1,
+        target=TargetSpec.fill_to_fill(1),
         epochs=2,
         batch_size=4,
         tensorboard_log_dir=str(tmp_path / "multi_tb"),
@@ -509,8 +519,10 @@ def test_trainers_with_multi_step_horizon(tmp_path):
         for i in range(40)
     ]
 
-    # 1. LinearRegressionTrainer with horizon = 3
-    config = BaseTrainerConfig(lookback_period=10, validation_split=0.2, horizon=3)
+    # 1. LinearRegressionTrainer with a 3-bar target
+    config = BaseTrainerConfig(
+        lookback_period=10, validation_split=0.2, target=TargetSpec.fill_to_fill(3)
+    )
     lr_trainer = LinearRegressionTrainer(lookback_period=10, config=config)
     onnx_bytes_lr = lr_trainer.train(bars)
     assert onnx_bytes_lr is not None
@@ -524,7 +536,7 @@ def test_trainers_with_multi_step_horizon(tmp_path):
     nn_config = NNTrainingConfig(
         lookback_period=10,
         validation_split=0.2,
-        horizon=3,
+        target=TargetSpec.fill_to_fill(3),
         epochs=2,
         batch_size=4,
         tensorboard_log_dir=str(tmp_path / "cnn_tb_h3"),
@@ -577,7 +589,9 @@ def test_onnx_metadata_serialization_and_guardrails(tmp_path):
     ]
 
     # Train a LinearRegression model
-    config = BaseTrainerConfig(lookback_period=10, validation_split=0.2, horizon=2)
+    config = BaseTrainerConfig(
+        lookback_period=10, validation_split=0.2, target=TargetSpec.fill_to_fill(2)
+    )
     trainer = LinearRegressionTrainer(lookback_period=10, config=config)
     onnx_bytes = trainer.train(bars)
 
@@ -588,7 +602,7 @@ def test_onnx_metadata_serialization_and_guardrails(tmp_path):
     assert "train_start_date" in props
     assert "train_end_date" in props
     assert "lookback_period" in props
-    assert "horizon" in props
+    assert "target" in props
     assert "val_ratio" in props
 
     assert props["train_start_date"] == bars[0].timestamp.isoformat()
@@ -775,7 +789,9 @@ def test_trained_model_reports_its_ic_to_the_registry():
     ]
     trainer = LinearRegressionTrainer(
         lookback_period=10,
-        config=BaseTrainerConfig(validation_split=0.2, embargo_pct=0.01, horizon=1),
+        config=BaseTrainerConfig(
+            validation_split=0.2, embargo_pct=0.01, target=TargetSpec.fill_to_fill(1)
+        ),
     )
     trainer.train(bars)
 
@@ -821,7 +837,6 @@ def test_sweep_yaml_slippage_reaches_the_fills(tmp_path):
             base,
             venue={
                 "kind": "simulated",
-                "delay_bars": 1,
                 "slippage": {"kind": "flat", "fraction": fraction},
                 "commission": {"kind": "fraction_of_value", "fraction": 0.0},
             },
@@ -892,3 +907,109 @@ def test_xgboost_trainer_builds_with_its_default_config():
     trainer = XGBoostTrainer(lookback_period=10)
     assert isinstance(trainer.config, XGBoostConfig)
     assert trainer.lookback_period == 10
+
+
+def test_onnx_predictor_fails_loud_on_bad_metadata_and_inference_errors():
+    from unittest.mock import MagicMock, patch
+
+    from trading_bot.modeling import ONNXPredictor
+
+    # 1. Missing metadata must fail load (never silently disable lookahead guardrails)
+    missing_meta_session = MagicMock()
+    missing_meta_session.get_inputs.return_value = []
+    missing_meta_session.get_modelmeta.return_value.custom_metadata_map = {}
+    with patch("onnxruntime.InferenceSession", return_value=missing_meta_session):
+        with pytest.raises(RuntimeError, match="Missing required ONNX model metadata"):
+            ONNXPredictor("no_meta.onnx")
+
+    # 2. Corrupted feature_pipeline JSON must fail load (never silently fall back)
+    bad_pipe_session = MagicMock()
+    bad_pipe_session.get_inputs.return_value = []
+    bad_pipe_session.get_modelmeta.return_value.custom_metadata_map = {
+        "train_start_date": "2026-01-01T00:00:00+00:00",
+        "train_end_date": "2026-02-01T00:00:00+00:00",
+        "lookback_period": "10",
+        "target": TargetSpec.fill_to_fill(1).model_dump_json(),
+        "val_ratio": "0.2",
+        "feature_pipeline": "{not valid json",
+    }
+    with patch("onnxruntime.InferenceSession", return_value=bad_pipe_session):
+        with pytest.raises(RuntimeError):
+            ONNXPredictor("bad_pipe.onnx")
+
+    # 3. Runtime error during session.run must propagate (never return 0.0)
+    failing_session = MagicMock()
+    mock_input = MagicMock()
+    mock_input.name = "input"
+    mock_input.shape = ["batch_size", 1, 10]
+    failing_session.get_inputs.return_value = [mock_input]
+    failing_session.get_modelmeta.return_value.custom_metadata_map = {
+        "train_start_date": "2026-01-01T00:00:00+00:00",
+        "train_end_date": "2026-02-01T00:00:00+00:00",
+        "lookback_period": "10",
+        "target": TargetSpec.fill_to_fill(1).model_dump_json(),
+        "val_ratio": "0.2",
+    }
+    failing_session.run.side_effect = RuntimeError("shape mismatch")
+    with patch("onnxruntime.InferenceSession", return_value=failing_session):
+        predictor = ONNXPredictor("failing.onnx")
+    with pytest.raises(RuntimeError, match="shape mismatch"):
+        predictor.predict(np.ones((10, 1)))
+
+
+def test_pytorch_trainer_refuses_to_export_untrained_weights(monkeypatch):
+    from nets.models import CNNConfig, NNTrainingConfig
+    from nets.training import CNNTrainer
+    from nets.training.evaluator import ValidationEvaluator
+
+    def _bars(n: int):
+        t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        return [
+            BarData(
+                timestamp=t0 + timedelta(hours=i),
+                open=100.0 + i * 0.1,
+                high=101.0 + i * 0.1,
+                low=99.0 + i * 0.1,
+                close=100.0 + i * 0.1,
+                volume=100.0,
+                bar_type=BarType.TIME,
+                ticks_count=1,
+                dollar_volume=100.0,
+            )
+            for i in range(n)
+        ]
+
+    # Case 1: horizon > 1 leaves zero training windows despite len(returns) >= lookback + 1
+    tiny_trainer = CNNTrainer(
+        lookback_period=5,
+        model_config=CNNConfig(
+            out_channels=[4], kernel_sizes=[3], pool_sizes=[None], dense_units=8
+        ),
+        training_config=NNTrainingConfig(
+            epochs=2, batch_size=4, target=TargetSpec.fill_to_fill(5)
+        ),
+    )
+    assert tiny_trainer.train(_bars(8)) is None
+
+    # Case 2: every epoch produces NaN validation loss -> must not export initial weights
+    nan_metrics = {
+        "loss": float("nan"),
+        "ic": float("nan"),
+        "ic_se": float("nan"),
+        "ic_n": 0,
+        "directional_accuracy": float("nan"),
+        "ic_decay": {},
+    }
+    monkeypatch.setattr(
+        ValidationEvaluator, "evaluate", staticmethod(lambda **_: nan_metrics)
+    )
+    nan_trainer = CNNTrainer(
+        lookback_period=5,
+        model_config=CNNConfig(
+            out_channels=[4], kernel_sizes=[3], pool_sizes=[None], dense_units=8
+        ),
+        training_config=NNTrainingConfig(
+            epochs=3, batch_size=4, validation_split=0.2, early_stopping_patience=2
+        ),
+    )
+    assert nan_trainer.train(_bars(40)) is None

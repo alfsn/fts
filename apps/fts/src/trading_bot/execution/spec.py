@@ -5,27 +5,37 @@ picks the venue; ``trading_bot.execution.build.build_venue`` builds it."""
 from typing import Annotated, Any, Dict, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from quant_core.fills import (
-    CommissionModel,
-    FillPriceModel,
-    NextBarOpen,
-    SlippageModel,
-)
+from quant_core.fills import CommissionModel, SlippageModel
+from quant_core.price_points import PricePoint
 
 
 class SimVenueSpec(BaseModel):
-    """The simulator. An order placed on bar t fills on bar t + ``delay_bars``
-    at ``fill_price`` of that bar, made worse by ``slippage``, and pays
-    ``commission``. Only the fill price has a default (next bar's open, D5):
-    every YAML states its delay and its costs. Kept in full on the run card."""
+    """The simulator. An order placed on bar t fills at the price point
+    ``fill`` (``{field: open, offset: 1}``, the next bar's open, by default),
+    made worse by ``slippage``, and pays ``commission``. Every YAML states its
+    costs. Kept in full on the run card."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal["simulated"]
-    delay_bars: int = Field(..., ge=1)
-    fill_price: FillPriceModel = Field(default_factory=NextBarOpen)
+    fill: PricePoint = Field(default_factory=lambda: PricePoint(field="open", offset=1))
     slippage: SlippageModel
     commission: CommissionModel
+
+    @field_validator("fill")
+    @classmethod
+    def _a_market_order_can_fill_there(cls, fill: PricePoint) -> PricePoint:
+        # High and low have no known time; offset 0 would trade at the price
+        # the signal was computed from (T1-D3).
+        if fill.field not in ("open", "close"):
+            raise ValueError(
+                f"A market order fills at an open or a close, not {fill.field}."
+            )
+        if fill.offset < 1:
+            raise ValueError(
+                "A fill must be at least one bar after the signal (offset >= 1)."
+            )
+        return fill
 
 
 class PluginVenueSpec(BaseModel):

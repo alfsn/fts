@@ -43,16 +43,16 @@ class BacktestResult:
 
         self.initial_equity: float = 0.0
         self.final_equity: float = 0.0
-        self.total_return_pct: float = 0.0
-        self.max_drawdown_pct: float = 0.0
-        self.sharpe_ratio: float = 0.0
+        self.total_return_pct: float = float("nan")
+        self.max_drawdown_pct: float = float("nan")
+        self.sharpe_ratio: float = float("nan")
         self.total_trades: int = len(record.fills)
         self.metrics = PerformanceMetrics()
         self.equity_curve = [p.model_dump() for p in record.equity]
 
         if not record.equity:
             logger.warning(
-                "Empty equity curve for this run. All metrics will default to 0.0."
+                "Empty equity curve for this run. Performance metrics remain NaN."
             )
             return
 

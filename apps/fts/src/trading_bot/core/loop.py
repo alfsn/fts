@@ -115,7 +115,6 @@ class HistoricalReplayLoop(BaseEventLoop):
     def __init__(
         self,
         data_reader: Optional[BaseBacktestDataReader] = None,
-        data_path: Optional[str] = None,
         save_backtest_report: bool = False,
         backtest_report_dir: Optional[str] = None,
     ) -> None:
@@ -123,12 +122,10 @@ class HistoricalReplayLoop(BaseEventLoop):
         Initializes the backtest replay scheduler.
 
         :param data_reader: Pluggable backtesting data reader that streams chronological ticks.
-        :param data_path: Deprecated data path parameter.
         :param save_backtest_report: Whether to automatically save backtest visualizations as HTML.
         :param backtest_report_dir: Directory where the exported HTML report will be saved.
         """
         self.data_reader = data_reader
-        self.data_path = data_path
         self.save_backtest_report = save_backtest_report
         self.backtest_report_dir = backtest_report_dir
 
@@ -141,15 +138,9 @@ class HistoricalReplayLoop(BaseEventLoop):
         logger.info("Starting HistoricalReplayLoop simulation...")
 
         reader = self.data_reader
-        if not reader and self.data_path:
-            # Fallback for backwards compatibility with legacy configurations and test suites
-            from ..backtesting.readers import CSVBacktestDataReader
-
-            reader = CSVBacktestDataReader(self.data_path, "mock-btc")
-
         if not reader:
             logger.warning(
-                "No data_reader or data_path provided to HistoricalReplayLoop. Skipping playback."
+                "No data_reader provided to HistoricalReplayLoop. Skipping playback."
             )
             return
 
@@ -161,7 +152,11 @@ class HistoricalReplayLoop(BaseEventLoop):
             if db is not None and hasattr(pred_logger, "db"):
                 pred_logger.db = db
 
-        # Playback each historical tick sequentially, preventing live execution/ingestion queries
+        # Playback each historical tick sequentially, preventing live execution/ingestion queries.
+        # Historical replay fails loud on tick/strategy errors so BacktestEngine cleans up crashed runs.
+        prev_raise_on_error = getattr(pipeline, "raise_on_error", None)
+        if isinstance(pipeline, TradingPipeline):
+            pipeline.raise_on_error = True
         tick_count = 0
         try:
             for tick_data in reader.read_data():
@@ -177,6 +172,12 @@ class HistoricalReplayLoop(BaseEventLoop):
                 f"Error during playback at tick {tick_count + 1}: {e}", exc_info=True
             )
             raise e
+        finally:
+            if (
+                isinstance(pipeline, TradingPipeline)
+                and prev_raise_on_error is not None
+            ):
+                pipeline.raise_on_error = prev_raise_on_error
 
         # Commit all logged signals/predictions in a single batch at the end of the replay simulation
         if db is not None:

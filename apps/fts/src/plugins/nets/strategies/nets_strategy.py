@@ -65,6 +65,12 @@ class NetsStrategy(BaseStrategy):
     def name(self) -> str:
         return self._name
 
+    @property
+    def target(self):
+        """The model's target, from its file (T1)."""
+        metadata = getattr(self.predictor, "model_metadata", None)
+        return metadata.target if metadata else None
+
     def evaluate(
         self, data: IngestionEngineOutput, db: Optional[object] = None
     ) -> Sequence[TradeSignal]:

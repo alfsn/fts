@@ -21,17 +21,23 @@ class CSVBacktestDataReader(BaseBacktestDataReader):
     """
 
     def __init__(
-        self, file_path: str, instrument_id: str, lookback_limit: int = 1000
+        self,
+        file_path: str,
+        instrument_id: str,
+        interval: str,
+        lookback_limit: int = 1000,
     ) -> None:
         """
         Initializes the CSV data reader.
 
         :param file_path: Path to the target CSV file.
         :param instrument_id: The specific market identifier for the stream.
+        :param interval: The bars' length ('1m', '1d'): every row is a time bar.
         :param lookback_limit: Maximum number of recent bars to retain in lookback window.
         """
         self.file_path = file_path
         self.instrument_id = instrument_id
+        self.interval = interval
         self.lookback_limit = lookback_limit
 
     def read_data(self) -> Iterator[IngestionEngineOutput]:
@@ -61,6 +67,7 @@ class CSVBacktestDataReader(BaseBacktestDataReader):
                     close=float(row["close"]),
                     volume=float(row["volume"]),
                     bar_type=BarType.TIME,
+                    interval=self.interval,
                     ticks_count=int(row.get("ticks_count", 1)),
                     dollar_volume=float(
                         row.get(

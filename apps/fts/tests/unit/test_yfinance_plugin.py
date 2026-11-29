@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
@@ -10,6 +10,13 @@ from quant_data.providers.yfinance_provider import YFinanceMarketDataProvider
 # tests/unit/test_yfinance_plugin.py
 
 
+def _empty_ticker():
+    ticker = MagicMock()
+    ticker.splits = pd.Series(dtype=float)
+    ticker.dividends = pd.Series(dtype=float)
+    return ticker
+
+
 def test_yfinance_market_details():
     provider = YFinanceMarketDataProvider()
     details = provider.get_market_details("AAPL")
@@ -18,8 +25,10 @@ def test_yfinance_market_details():
     assert "AAPL" in details.name
 
 
+@patch("quant_data.providers.yfinance_provider.yf.Ticker")
 @patch("quant_data.providers.yfinance_provider.yf.download")
-def test_yfinance_get_bars(mock_download):
+def test_yfinance_get_bars(mock_download, mock_ticker):
+    mock_ticker.return_value = _empty_ticker()
     # Setup mock dataframe from yfinance
     dates = pd.date_range(start="2026-06-10 09:30:00", periods=3, freq="min", tz="UTC")
     data = {
@@ -53,8 +62,10 @@ def test_yfinance_get_bars(mock_download):
     assert mock_download.call_args.kwargs["auto_adjust"] is False  # raw prices
 
 
+@patch("quant_data.providers.yfinance_provider.yf.Ticker")
 @patch("quant_data.providers.yfinance_provider.yf.download")
-def test_yfinance_get_bars_count_without_range(mock_download):
+def test_yfinance_get_bars_count_without_range(mock_download, mock_ticker):
+    mock_ticker.return_value = _empty_ticker()
     dates = pd.date_range(start="2026-06-10 09:30:00", periods=3, freq="min", tz="UTC")
     mock_download.return_value = pd.DataFrame(
         {
@@ -75,8 +86,10 @@ def test_yfinance_get_bars_count_without_range(mock_download):
     assert [b.close for b in bars] == [151.2, 152.2]
 
 
+@patch("quant_data.providers.yfinance_provider.yf.Ticker")
 @patch("quant_data.providers.yfinance_provider.yf.download")
-def test_yfinance_get_bars_handles_zeros(mock_download):
+def test_yfinance_get_bars_handles_zeros(mock_download, mock_ticker):
+    mock_ticker.return_value = _empty_ticker()
     # Setup mock dataframe containing a zero price row (should be filtered out)
     dates = pd.date_range(start="2026-06-10 09:30:00", periods=2, freq="min", tz="UTC")
     data = {

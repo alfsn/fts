@@ -2,11 +2,15 @@
 
 from typing import List
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from quant_core.price_points import TargetSpec
 
 
 class BaseTrainerConfig(BaseModel):
-    """Base configuration model that applies to all model trainers."""
+    """Base configuration model that applies to all model trainers. Unknown
+    fields fail (T1-D12): a misspelt hyperparameter must not be dropped."""
+
+    model_config = ConfigDict(extra="forbid")
 
     lookback_period: int = Field(
         default=20, ge=1, description="Lookback window size in bars"
@@ -27,4 +31,12 @@ class BaseTrainerConfig(BaseModel):
         le=0.1,
         description="Percentage of data to use as embargo buffer",
     )
-    horizon: int = Field(default=1, ge=1, description="Forecasting horizon")
+    target: TargetSpec = Field(
+        default_factory=TargetSpec.fill_to_fill,
+        description="What the model predicts (T1): fill to fill, h = 1 by default",
+    )
+
+    @property
+    def horizon(self) -> int:
+        """Bars between the target's entry and exit."""
+        return self.target.horizon

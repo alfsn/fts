@@ -17,9 +17,13 @@ logger = logging.getLogger(__name__)
 
 
 class SimVenue(BaseExecutionHandler):
-    """A simulated venue: an order queued on bar n fills in full on bar
-    n + ``delay_bars``, at that bar's ``fill_price``, made worse by the
-    slippage, and pays the commission (``ExecutionResult.fees``).
+    """A simulated venue: an order queued on bar n fills in full at the price
+    point ``fill`` (bar n + ``fill.offset``, its open or close), made worse by
+    the slippage, and pays the commission (``ExecutionResult.fees``). The fill
+    is stamped when that price traded (``PricePoint.time``): a close fill at
+    the last instant of the bar's period. A close fill needs bars with an
+    interval; a bar without one is refused when it arrives, before any order
+    it could fill.
 
     It holds no cash or positions: the Portfolio is the only book. Make one
     with ``trading_bot.execution.build.build_venue``."""
@@ -35,6 +39,10 @@ class SimVenue(BaseExecutionHandler):
     def spec(self) -> SimVenueSpec:
         """The fill rules, as saved on the run card."""
         return self._spec
+
+    @property
+    def fill(self):
+        return self._spec.fill
 
     @property
     def market_name(self) -> str:
@@ -56,10 +64,10 @@ class SimVenue(BaseExecutionHandler):
         return quantity * slipped + self._spec.commission.commission(quantity, slipped)
 
     def execute_order(self, order: OrderRequest) -> ExecutionResult:
-        """Queues the order to fill ``delay_bars`` bars from now."""
+        """Queues the order to fill ``fill.offset`` bars from now."""
         order_id = f"sim-{uuid.uuid4().hex[:8]}"
         current_tick = self._market_tick_counts.get(order.instrument_id, 0)
-        target_tick = current_tick + self._spec.delay_bars
+        target_tick = current_tick + self._spec.fill.offset
         self._pending_orders[order_id] = {
             "order": order,
             "execution_tick_index": target_tick,
@@ -115,6 +123,13 @@ class SimVenue(BaseExecutionHandler):
         for market_data in ingestion_output.market_data:
             if market_data.recent_bars:
                 instrument_id = market_data.instrument_id
+                bar = market_data.recent_bars[-1]
+                if self._spec.fill.field == "close" and not bar.interval:
+                    raise ValueError(
+                        f"A close fill needs bars with an interval to know when "
+                        f"they end; {instrument_id}'s bar at {bar.timestamp} has "
+                        "none (tick, volume and dollar bars have no fixed length)."
+                    )
                 self._latest_bars[instrument_id] = market_data.recent_bars[-1]
                 self._market_tick_counts[instrument_id] = (
                     self._market_tick_counts.get(instrument_id, 0) + 1
@@ -136,7 +151,8 @@ class SimVenue(BaseExecutionHandler):
                 )
                 continue
 
-            base_price = self._spec.fill_price.price(bar)
+            fill = self._spec.fill
+            base_price = getattr(bar, fill.field)
             price = self._spec.slippage.apply(order.side, base_price)
             fees = self._spec.commission.commission(order.quantity, price)
             self._order_results[order_id] = ExecutionResult(
@@ -145,7 +161,7 @@ class SimVenue(BaseExecutionHandler):
                 filled_quantity=order.quantity,
                 avg_price=price,
                 fees=fees,
-                timestamp=bar.timestamp,
+                timestamp=fill.time(bar),
                 order_type=order.order_type,
             )
             self._pending_orders.pop(order_id)
