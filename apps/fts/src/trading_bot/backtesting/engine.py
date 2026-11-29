@@ -11,6 +11,7 @@ from ..backtesting.abc import BaseBacktestDataReader
 from ..core.loop import HistoricalReplayLoop
 from ..core.pipeline import TradingPipeline
 from ..execution.abc import BaseExecutionHandler
+from ..modeling.targets import check_run_targets
 from ..runs import (
     EquityPoint,
     RunHeader,
@@ -42,6 +43,7 @@ class BacktestEngine:
         db: Session,
         instrument_id: Optional[str] = None,
         model_id: Optional[str] = None,
+        allow_target_mismatch: bool = False,
     ):
         """
         Initializes the Backtest Engine.
@@ -52,6 +54,8 @@ class BacktestEngine:
         :param instrument_id: Optional market identifier. If omitted, it will be inferred
                           from the data reader if possible.
         :param model_id: The model that trades the run (saved as its segment).
+        :param allow_target_mismatch: Run even when the model's target does not
+            start at the venue's fill (T1); the check goes on the run card.
         """
         self.pipeline = pipeline
         self.data_reader = data_reader
@@ -60,6 +64,22 @@ class BacktestEngine:
             data_reader, "instrument_id", None
         )
         self.model_id = model_id
+        self.allow_target_mismatch = allow_target_mismatch
+
+    def _venue(self) -> Optional[BaseExecutionHandler]:
+        venue = getattr(getattr(self.pipeline, "execution", None), "handler", None)
+        return venue if isinstance(venue, BaseExecutionHandler) else None
+
+    def _target_check(self) -> Optional[Dict[str, Any]]:
+        """The model's target against the venue's fill (T1); raises
+        ``TargetMismatchError`` on a mismatch that is not allowed."""
+        venue = self._venue()
+        strategy = getattr(self.pipeline, "strategy", None)
+        return check_run_targets(
+            getattr(strategy, "strategies", []),
+            venue.fill if venue else None,
+            self.allow_target_mismatch,
+        )
 
     def _venue_record(self) -> Optional[Dict[str, Any]]:
         """The venue for the run card, as the venue describes itself (M4)."""
@@ -84,6 +104,9 @@ class BacktestEngine:
         :param clear_previous_run: If True, deletes every row of run_id before starting.
         :return: Compiled BacktestResult object.
         """
+        # Before anything is written: a refused run leaves no rows
+        target_check = self._target_check()
+
         if not run_id or run_id == "backtest_run":
             dataset_sha = getattr(self.data_reader, "dataset_sha", None)
             if self.model_id and dataset_sha:
@@ -121,6 +144,7 @@ class BacktestEngine:
                 instrument_id=self.instrument_id,
                 initial_cash=portfolio.cash_balance,
                 venue=self._venue_record(),
+                target_check=target_check,
             ),
         )
 

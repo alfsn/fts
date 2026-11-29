@@ -27,6 +27,7 @@ def databases(tmp_path, monkeypatch):
                     instrument_id="BTC/USDT",
                     interval="1h",
                     horizon=1,
+                    target="open[t+1]→open[t+2]",
                     onnx_path="/nonexistent.onnx",
                     hyperparameters={"hidden_dim": 64, "lr": float("nan")},
                     metrics={"val_ic": 0.03, "val_ic_se": 0.01, "val_ic_n": 100},

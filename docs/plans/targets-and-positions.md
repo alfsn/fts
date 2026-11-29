@@ -80,7 +80,7 @@ the target assumes.
 **Tests**
 - On a fixture of bars, the default target equals `log(open[t+1+h] / open[t+1])`, and close to close equals
   `log(close[t+h] / close[t])`, for h = 1 and h = 3 (h = 3 fails on today's code).
-- A `{close, 1}` fill is stamped at the bar's end.
+- A `{close, 1}` fill is stamped at the last instant of the bar's period (end − 1 µs; calendar months), so a daily close keeps its date. The exchange's session close needs a calendar (backlog: exchange calendars).
 - A backtest whose venue fill differs from the model's entry is refused; with `allow_target_mismatch: true` it runs and records the mismatch on the run card.
 
 ## P1 design: position policy

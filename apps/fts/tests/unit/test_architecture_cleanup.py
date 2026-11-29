@@ -217,6 +217,22 @@ def test_fills_come_from_the_venue_spec():
     assert len(makers) == 1
 
 
+def test_the_fill_is_a_price_point():
+    """T1: the fill-price classes and the delay key are gone; a fill is a
+    ``PricePoint`` (field + offset)."""
+    old = r"NextBarOpen|NextBarClose|FillPriceModel|delay_bars|next_bar_(open|close)"
+    quant_core = REPO / "packages" / "quant_core" / "src"
+    assert _source_hits(old, APP_SOURCES[:2] + (quant_core,)) == []
+    assert _source_hits(old, [FTS / "specs"], glob="*.yaml") == []
+    assert re.search(old, (FTS / "nets_task.yaml").read_text()) is None
+
+
+def test_no_target_is_sliced_out_of_the_features():
+    """T1: the target comes from ``quant_core.analytics.target_returns``, never
+    from column 0 of the transformed features."""
+    assert _source_hits(r"\[:, *-1, *0\]", APP_SOURCES[:2]) == []
+
+
 def _fts_yamls():
     return sorted(
         p for p in list(FTS.glob("*.yaml")) + list((FTS / "specs").rglob("*.yaml"))

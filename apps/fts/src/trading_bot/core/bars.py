@@ -13,9 +13,9 @@ from datetime import datetime
 from typing import List, Optional
 
 import pandas as pd
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from quant_core.analytics import split_factor
-from quant_core.models import BarData
+from quant_core.models import BarData, CorporateAction
 from quant_data.db import MarketDataRepository
 
 
@@ -24,21 +24,22 @@ class UnadjustedSplitError(ValueError):
 
 
 class ResearchBars(BaseModel):
-    """Warm-up bars (strictly before the start) and the window's bars."""
+    """Warm-up bars (strictly before the start), the window's bars, and the
+    instrument's corporate actions (a target is on total-return prices, T1)."""
 
     model_config = ConfigDict(extra="forbid")
 
     warmup: List[BarData]
     bars: List[BarData]
+    actions: List[CorporateAction] = Field(default_factory=list)
 
 
 def check_no_split(
-    repo: MarketDataRepository, instrument_id: str, bars: List[BarData]
+    instrument_id: str, bars: List[BarData], actions: List[CorporateAction]
 ) -> None:
-    """Raise ``UnadjustedSplitError`` if a cached split falls inside ``bars``."""
+    """Raise ``UnadjustedSplitError`` if a split in ``actions`` falls inside ``bars``."""
     if len(bars) < 2:
         return
-    actions = repo.load_corporate_actions(instrument_id)
     if not actions:
         return
     index = pd.DatetimeIndex([b.timestamp for b in bars])
@@ -72,5 +73,6 @@ def load_research_bars(
         else []
     )
     bars = repo.load_bars(instrument_id, interval, start, end)
-    check_no_split(repo, instrument_id, warmup_bars + bars)
-    return ResearchBars(warmup=warmup_bars, bars=bars)
+    actions = repo.load_corporate_actions(instrument_id)
+    check_no_split(instrument_id, warmup_bars + bars, actions)
+    return ResearchBars(warmup=warmup_bars, bars=bars, actions=actions)

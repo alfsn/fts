@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Union
 
 from nets.models import NNTrainingConfig
+from quant_core.price_points import TargetSpec
 from quant_data.db import MarketDataRepository
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -66,7 +67,7 @@ def train_and_register_candidate(
     feature_pipeline: Optional[Dict[str, Any]] = None,
     run_id: Optional[str] = None,
     status: str = "candidate",
-    horizon: int = 1,
+    target: Optional[TargetSpec] = None,
 ) -> TrainingResult:
     """
     SOLID & DRY Orchestrator:
@@ -74,6 +75,7 @@ def train_and_register_candidate(
     saves the ONNX artifact, and registers metadata in ModelRegistryLog.
     """
     train_params = train_params or {}
+    target = target or TargetSpec.fill_to_fill()
 
     init_db(extra_models=["trading_bot.core.models"])
     init_market_cache()
@@ -83,9 +85,10 @@ def train_and_register_candidate(
 
     # 1. Fetch bar data & register dataset
     with CacheSessionLocal() as cache_db:
-        bar_schemas = load_research_bars(
+        research = load_research_bars(
             MarketDataRepository(cache_db), instrument_id, interval, start_dt, end_dt
-        ).bars
+        )
+    bar_schemas = research.bars
     if not bar_schemas:
         raise ValueError(
             f"No bar data found in the price cache for market {instrument_id}"
@@ -110,6 +113,7 @@ def train_and_register_candidate(
     # 3. Build Config Pydantic objects & Transform
     full_train_params = train_params.copy()
     full_train_params["feature_cols"] = feature_cols
+    full_train_params["target"] = target
     if "validation_split" not in full_train_params:
         full_train_params["validation_split"] = 0.2
 
@@ -118,6 +122,7 @@ def train_and_register_candidate(
     model_params_with_base = model_params.copy()
     model_params_with_base["feature_cols"] = feature_cols
     model_params_with_base["lookback_period"] = lookback_period
+    model_params_with_base["target"] = target
     model_config_obj = config_cls(**model_params_with_base)
 
     transform = None
@@ -139,7 +144,7 @@ def train_and_register_candidate(
     trainer = trainer_cls(**trainer_kwargs)
 
     # 4. Train Model
-    onnx_bytes = trainer.train(bar_schemas)
+    onnx_bytes = trainer.train(bar_schemas, actions=research.actions)
     if not onnx_bytes:
         raise RuntimeError("Model training failed or returned empty ONNX bytes.")
 
@@ -163,7 +168,7 @@ def train_and_register_candidate(
             model_type=model_type,
             instrument_id=instrument_id,
             interval=interval,
-            horizon=horizon,
+            target=target,
             onnx_path=onnx_filename,
             hyperparameters={
                 **model_config_obj.model_dump(),

@@ -15,6 +15,7 @@ from typing import Dict, List, Literal, Optional, Sequence
 import pandas as pd
 from quant_core.analytics import drawdown_series, top_drawdowns, wealth_index
 from quant_core.models import DrawdownEpisode
+from quant_core.price_points import PricePoint
 from quant_data.db import MarketDataRepository, cache_url, init_cache
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
@@ -111,7 +112,7 @@ class ModelCatalogRepository:
     def update_model_status(self, model_id: str, new_status: str) -> bool:
         """
         Update model status. If new_status is 'production', demote any active production model
-        matching the (model_type, instrument_id, interval, horizon) signature back to 'candidate'
+        matching the (model_type, instrument_id, interval, target) signature back to 'candidate'
         within an atomic transaction.
         """
         with self.session_factory() as session:
@@ -132,7 +133,7 @@ class ModelCatalogRepository:
                             ModelRegistryLog.model_type == model.model_type,
                             ModelRegistryLog.instrument_id == model.instrument_id,
                             ModelRegistryLog.interval == model.interval,
-                            ModelRegistryLog.horizon == model.horizon,
+                            ModelRegistryLog.target == model.target,
                             ModelRegistryLog.status == "production",
                             ModelRegistryLog.model_id != model_id,
                         )
@@ -403,12 +404,13 @@ class CatalogQueryService:
 
 def _fill_rule(venue: Optional[dict]) -> Optional[str]:
     """A short label of a simulated run's fill rules (the card's venue, M4):
-    price, delay, slippage and commission, so runs that differ in any of them
-    read differently. None for a plugin venue, which reports its own fills."""
+    the fill's price point, slippage and commission, so runs that differ in
+    any of them read differently. None for a plugin venue, which reports its
+    own fills."""
     if not venue or venue.get("kind") != "simulated":
         return None
     return (
-        f"{venue['fill_price']['kind']} +{venue['delay_bars']} bar · "
+        f"{PricePoint(**venue['fill']).label} · "
         f"slippage {_rule_label(venue['slippage'])} · "
         f"commission {_rule_label(venue['commission'])}"
     )

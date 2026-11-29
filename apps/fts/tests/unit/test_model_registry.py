@@ -1,12 +1,15 @@
 from datetime import datetime, timezone
 
 import pytest
+from quant_core.price_points import TargetSpec
 from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from trading_bot.core.database import ResearchBase
 from trading_bot.core.models import ModelRegistryLog, TimeSeriesDataset
 from trading_bot.core.repository import ModelRepository
+
+TARGET = TargetSpec.fill_to_fill(1)
 
 
 @pytest.fixture
@@ -50,7 +53,7 @@ def test_model_registration_and_retrieval(test_db):
         model_type="lstm",
         instrument_id="BTC_USD",
         interval="1h",
-        horizon=1,
+        target=TARGET,
         onnx_path="models/registry/trials/test.onnx",
         hyperparameters=hparams,
         metrics=metrics,
@@ -103,7 +106,7 @@ def test_model_promotion_flow(test_db, tmp_path):
         model_type="lstm",
         instrument_id="BTC_USD",
         interval="1h",
-        horizon=1,
+        target=TARGET,
         onnx_path=str(onnx_path_1),
         hyperparameters=hparams,
         metrics=metrics,
@@ -114,7 +117,7 @@ def test_model_promotion_flow(test_db, tmp_path):
         model_type="lstm",
         instrument_id="BTC_USD",
         interval="1h",
-        horizon=1,
+        target=TARGET,
         onnx_path=str(onnx_path_2),
         hyperparameters=hparams,
         metrics=metrics,
@@ -124,7 +127,7 @@ def test_model_promotion_flow(test_db, tmp_path):
 
     # Verify no production model exists initially
     prod_model = repo.get_production_model(
-        model_type="lstm", instrument_id="BTC_USD", interval="1h", horizon=1
+        model_type="lstm", instrument_id="BTC_USD", interval="1h", target=TARGET
     )
     assert prod_model is None
 
@@ -134,7 +137,7 @@ def test_model_promotion_flow(test_db, tmp_path):
 
     # Verify model_1 is now production, status updated, path promoted
     prod_model = repo.get_production_model(
-        model_type="lstm", instrument_id="BTC_USD", interval="1h", horizon=1
+        model_type="lstm", instrument_id="BTC_USD", interval="1h", target=TARGET
     )
     assert prod_model is not None
     assert prod_model.model_id == model_id_1
@@ -161,7 +164,7 @@ def test_partial_unique_index_constraint(test_db):
         model_type="lstm",
         instrument_id="BTC_USD",
         interval="1h",
-        horizon=1,
+        target=TARGET.label,
         onnx_path="test.onnx",
         hyperparameters={},
         metrics={},
@@ -172,7 +175,7 @@ def test_partial_unique_index_constraint(test_db):
         model_type="lstm",
         instrument_id="BTC_USD",
         interval="1h",
-        horizon=1,
+        target=TARGET.label,
         onnx_path="test2.onnx",
         hyperparameters={},
         metrics={},
@@ -195,7 +198,7 @@ def test_register_duplicate_model_id_idempotent(test_db):
         model_type="linear_regression",
         instrument_id="BTC/USDT",
         interval="30m",
-        horizon=1,
+        target=TARGET,
         onnx_path="test_path_1.onnx",
         hyperparameters={},
         metrics={"loss": 0.01},
@@ -209,7 +212,7 @@ def test_register_duplicate_model_id_idempotent(test_db):
         model_type="linear_regression",
         instrument_id="BTC/USDT",
         interval="30m",
-        horizon=1,
+        target=TARGET,
         onnx_path="test_path_2.onnx",
         hyperparameters={},
         metrics={"loss": 0.02},
@@ -230,7 +233,7 @@ def test_model_retrieval_by_feature_cols(test_db):
         model_type="lstm",
         instrument_id="BTC/USDT",
         interval="30m",
-        horizon=1,
+        target=TARGET,
         onnx_path="models/close.onnx",
         hyperparameters={"feature_cols": ["close"]},
         metrics={"loss": 0.1},
@@ -243,7 +246,7 @@ def test_model_retrieval_by_feature_cols(test_db):
         model_type="lstm",
         instrument_id="BTC/USDT",
         interval="30m",
-        horizon=1,
+        target=TARGET,
         onnx_path="models/ohlcv.onnx",
         hyperparameters={"feature_cols": ["open", "high", "low", "close", "volume"]},
         metrics={"loss": 0.05},
@@ -256,7 +259,7 @@ def test_model_retrieval_by_feature_cols(test_db):
         model_type="lstm",
         instrument_id="BTC/USDT",
         interval="30m",
-        horizon=1,
+        target=TARGET,
         feature_cols=["open", "high", "low", "close", "volume"],
     )
     assert ohlcv_model is not None
@@ -267,7 +270,7 @@ def test_model_retrieval_by_feature_cols(test_db):
         model_type="lstm",
         instrument_id="BTC/USDT",
         interval="30m",
-        horizon=1,
+        target=TARGET,
         feature_cols=["close"],
     )
     assert close_model is not None
@@ -278,7 +281,7 @@ def test_model_retrieval_by_feature_cols(test_db):
         model_type="lstm",
         instrument_id="BTC/USDT",
         interval="30m",
-        horizon=1,
+        target=TARGET,
         feature_cols=["open", "close"],
     )
     assert missing_model is None
@@ -330,7 +333,7 @@ def test_scored_models_rank_defined_scores_and_explain_the_rest(test_db):
             model_type="lstm",
             instrument_id="BTC_USD",
             interval="1h",
-            horizon=1,
+            target=TARGET,
             onnx_path=f"{model_id}.onnx",
             hyperparameters={},
             metrics={**scores, "val_ic_se": nan, "val_min_obs": 30},

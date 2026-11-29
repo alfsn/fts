@@ -64,7 +64,7 @@ class LinearRegressionTrainer(BaseONNXModelTrainer):
 
         # Reshape X for sklearn (samples, lookback * features)
         X_train_flat = X_train.reshape(X_train.shape[0], -1)
-        y_train_flat = y_train[:, -1, 0]
+        y_train_flat = y_train
 
         # 2. Pipeline Definition (SOLID: Preprocessing in Pipeline)
         pipeline = Pipeline(
@@ -77,16 +77,15 @@ class LinearRegressionTrainer(BaseONNXModelTrainer):
         # Evaluate validation metrics
         if len(X_val) > 0:
             X_val_flat = X_val.reshape(X_val.shape[0], -1)
-            y_val_flat = y_val[:, -1, 0]
+            y_val_flat = y_val
             val_preds = pipeline.predict(X_val_flat)
 
             val_bars = None
             if self.output_selector is not None:
                 val_bars = extract_validation_bars(
                     historical_bars=historical_bars,
-                    val_size=len(X_val),
+                    val_signal_bars=self.val_signal_bars_,
                     lookback_period=self.lookback_period,
-                    horizon=self.config.horizon,
                 )
 
             metrics = MetricsCalculator.calculate_metrics(
@@ -144,7 +143,7 @@ class XGBoostTrainer(BaseONNXModelTrainer):
         X_train, y_train, X_val, y_val = data
 
         X_train_flat = X_train.reshape(X_train.shape[0], -1)
-        y_train_flat = y_train[:, -1, 0]
+        y_train_flat = y_train
 
         scaler = StandardScaler()
         X_train_scaled = scaler.fit_transform(X_train_flat)
@@ -163,7 +162,7 @@ class XGBoostTrainer(BaseONNXModelTrainer):
 
         if len(X_val) > 0:
             X_val_flat = X_val.reshape(X_val.shape[0], -1)
-            y_val_flat = y_val[:, -1, 0]
+            y_val_flat = y_val
             X_val_scaled = scaler.transform(X_val_flat)
 
             model.fit(
@@ -180,9 +179,8 @@ class XGBoostTrainer(BaseONNXModelTrainer):
             if self.output_selector is not None:
                 val_bars = extract_validation_bars(
                     historical_bars=historical_bars,
-                    val_size=len(X_val),
+                    val_signal_bars=self.val_signal_bars_,
                     lookback_period=self.lookback_period,
-                    horizon=self.config.horizon,
                 )
 
             metrics = MetricsCalculator.calculate_metrics(

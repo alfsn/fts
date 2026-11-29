@@ -2,9 +2,7 @@
 # Where orders go (trading_bot.execution.spec.SimVenueSpec, M4)
 venue:
   kind: simulated               # backtests and sweeps only accept the simulator
-  delay_bars: 1                 # a signal on bar t fills on bar t+1
-  fill_price:
-    kind: next_bar_open
+  fill: {field: open, offset: 1}  # a signal on bar t fills at bar t+1's open (T1)
   slippage:
     kind: flat
     fraction: 0.001             # 0.1% against the trader on both sides

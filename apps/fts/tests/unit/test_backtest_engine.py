@@ -172,7 +172,6 @@ def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
     only cash flow is the deposit, and the run card holds the SimVenueSpec."""
     spec = SimVenueSpec(
         kind="simulated",
-        delay_bars=1,
         slippage=FlatPriceSlip(fraction=0.0),
         commission=FractionOfValueCommission(fraction=0.001),
     )
@@ -217,7 +216,6 @@ def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
 def _sim_spec(commission):
     return SimVenueSpec(
         kind="simulated",
-        delay_bars=1,
         slippage=FlatPriceSlip(fraction=0.0),
         commission=FractionOfValueCommission(fraction=commission),
     )
@@ -247,6 +245,50 @@ def test_runs_that_differ_only_in_costs_get_their_own_run_id_and_label(
 
     labels = {_fill_rule(_sim_spec(c).model_dump(mode="json")) for c in (0.0, 0.001)}
     assert len(labels) == 2
+
+
+def test_a_target_that_does_not_start_at_the_fill_is_refused_unless_allowed(
+    sql_db_session: Session,
+):
+    """T1: a model trained fill to fill on open[t+1] can't trade on a venue that
+    fills at the close. The run is refused before any row is written; with
+    allow_target_mismatch it runs and the card records the mismatch."""
+    from quant_core.price_points import TargetSpec
+    from trading_bot.modeling.targets import TargetMismatchError
+
+    t0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    close_fill = SimVenueSpec(
+        kind="simulated",
+        fill={"field": "close", "offset": 1},
+        slippage=FlatPriceSlip(fraction=0.0),
+        commission=FractionOfValueCommission(fraction=0.0),
+    )
+
+    def engine(allow):
+        pipeline = _pipeline(Portfolio(initial_balance=10000.0), "AAPL")
+        pipeline.strategy.strategies[0].target = TargetSpec.fill_to_fill(1)
+        pipeline.execution.handler = build_venue(close_fill)
+        reader = DummyDataReader("AAPL", [create_mock_tick(t0, "AAPL", 100.0)])
+        return BacktestEngine(
+            pipeline=pipeline,
+            data_reader=reader,
+            db=sql_db_session,
+            instrument_id="AAPL",
+            allow_target_mismatch=allow,
+        )
+
+    with pytest.raises(TargetMismatchError, match="close"):
+        engine(allow=False).run(run_id="t1_refused")
+    assert load_record(sql_db_session, "t1_refused", predictions=False) is None
+
+    engine(allow=True).run(run_id="t1_allowed")
+    header = load_record(sql_db_session, "t1_allowed", predictions=False).header
+    assert header.target_check == {
+        "target": "open[t+1]→open[t+2]",
+        "fill": "close[t+1]",
+        "matches": False,
+        "allowed": True,
+    }
 
 
 def test_backtest_result_metrics_calculation():
@@ -750,7 +792,6 @@ def test_real_pipeline_strategy_crash_and_lookahead_abort_and_delete_run(
     venue = build_venue(
         SimVenueSpec(
             kind="simulated",
-            delay_bars=1,
             slippage=FlatPriceSlip(fraction=0.0),
             commission=FractionOfValueCommission(fraction=0.0),
         )

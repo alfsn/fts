@@ -51,6 +51,11 @@ class TaskConfig(BaseModel):
         "`kind: plugin` (a handler by class path)",
     )
     market_ids: List[str]
+    allow_target_mismatch: bool = Field(
+        default=False,
+        description="Run even when the model's target does not start at the "
+        "venue's fill (T1, a deliberate venue test); recorded on the run card",
+    )
     extra_models: List[str] = Field(
         default_factory=list, description="Plugin DB models to register"
     )

@@ -199,6 +199,9 @@ class ModelCatalogItem(BaseModel):
     instrument_id: str = Field(..., description="Market identifier.")
     interval: str = Field(..., description="Bar time resolution.")
     horizon: int = Field(..., description="Prediction horizon step size.")
+    target: str = Field(
+        ..., description="The model's target, e.g. 'open[t+1]→open[t+2]' (T1)."
+    )
     dataset_id: Optional[str] = Field(None, description="Source dataset ID.")
     status: str = Field(
         "candidate", description="Lifecycle status (candidate, production, archived)."
@@ -226,6 +229,9 @@ class ModelDetailDTO(BaseModel):
     instrument_id: str = Field(..., description="Market identifier.")
     interval: str = Field(..., description="Bar time resolution.")
     horizon: int = Field(..., description="Prediction horizon step size.")
+    target: str = Field(
+        ..., description="The model's target, e.g. 'open[t+1]→open[t+2]' (T1)."
+    )
     dataset_id: Optional[str] = Field(None, description="Source dataset ID.")
     status: str = Field("candidate", description="Lifecycle status.")
     onnx_path: str = Field(..., description="Path to ONNX file.")
@@ -263,7 +269,7 @@ class BacktestRunCatalogItem(BaseModel):
     )
     fill_rule: Optional[str] = Field(
         None,
-        description="How a simulated run filled (M4), e.g. 'next_bar_open +1 bar'; "
+        description="How a simulated run filled (M4), e.g. 'open[t+1] · slippage flat fraction=0.001 · …'; "
         "None for a real venue.",
     )
     hyperparameters: Dict = Field(

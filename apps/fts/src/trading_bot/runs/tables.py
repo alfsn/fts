@@ -47,6 +47,10 @@ class RunLog(ResearchBase):
     # a plugin's {kind, class_path}. Not part of the deployment ID, so it is
     # kept here.
     venue: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # The model's target against the venue's fill (T1): {target, fill,
+    # matches, allowed}; None when there is nothing to compare (no model, or
+    # a plugin venue).
+    target_check: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     start_time: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

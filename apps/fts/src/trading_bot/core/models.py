@@ -88,7 +88,7 @@ class ModelRegistryLog(ResearchBase):
             "model_type",
             "instrument_id",
             "interval",
-            "horizon",
+            "target",
             "status",
         ),
         Index(
@@ -96,7 +96,7 @@ class ModelRegistryLog(ResearchBase):
             "model_type",
             "instrument_id",
             "interval",
-            "horizon",
+            "target",
             unique=True,
             sqlite_where=text("status = 'production'"),
         ),
@@ -108,6 +108,9 @@ class ModelRegistryLog(ResearchBase):
     instrument_id: Mapped[str] = mapped_column(String, index=True, nullable=False)
     interval: Mapped[str] = mapped_column(String, index=True, nullable=False)
     horizon: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    # The model's TargetSpec as its label, e.g. "open[t+1]→open[t+2]" (T1):
+    # ICs are comparable only between models with the same target.
+    target: Mapped[str] = mapped_column(String, index=True, nullable=False)
 
     dataset_id: Mapped[Optional[str]] = mapped_column(
         String, ForeignKey("time_series_datasets.dataset_id"), nullable=True, index=True

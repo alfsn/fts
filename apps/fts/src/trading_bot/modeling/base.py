@@ -9,6 +9,10 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
 import onnx
+import pandas as pd
+from quant_core.analytics import target_returns
+from quant_core.models import CorporateAction
+from quant_core.price_points import TargetSpec
 from trading_bot.core.dataset import DatasetBuilder
 from trading_bot.core.schemas import BarData
 from trading_bot.core.transforms import BaseTransform
@@ -26,9 +30,15 @@ class BaseModelTrainer(ABC):
     """
 
     @abstractmethod
-    def train(self, historical_bars: Sequence[BarData]) -> Any:
+    def train(
+        self,
+        historical_bars: Sequence[BarData],
+        actions: Sequence[CorporateAction] = (),
+    ) -> Any:
         """
         Trains a model on the provided data and returns the trained artifact.
+        ``actions`` are the instrument's corporate actions (the target is on
+        total-return prices, T1).
         """
         pass
 
@@ -36,36 +46,21 @@ class BaseModelTrainer(ABC):
 def _get_training_metadata(
     historical_bars: Sequence[BarData],
     lookback_period: int,
-    horizon: int,
+    target: TargetSpec,
     val_ratio: float,
     transform: Optional[BaseTransform] = None,
+    last_train_bar: Optional[int] = None,
 ) -> ONNXModelMetadata:
     """
-    Computes metadata about the training period, ensuring we exactly identify
-    the training range boundary of the split.
+    The metadata stamped into the model file. ``train_end_date`` is the last
+    bar any training label reads (``last_train_bar``: the last training
+    sample's signal bar plus the target's exit offset); without it, the last
+    bar given.
     """
     if not historical_bars:
         raise ValueError("Cannot compute metadata for empty historical bars.")
-
-    n_returns = len(historical_bars) - 1
-    n_samples = n_returns - lookback_period - horizon + 1
-    if n_samples <= 2:
-        train_end_idx = len(historical_bars) - 1
-    else:
-        val_size = int(n_samples * val_ratio)
-        if val_size == 0:
-            val_size = min(1, n_samples // 5)
-            if val_size == 0:
-                val_size = 1
-        train_size = n_samples - val_size
-        last_train_sample_idx = train_size - horizon - 1
-        train_end_idx = max(
-            0,
-            min(
-                len(historical_bars) - 1,
-                last_train_sample_idx + lookback_period + horizon,
-            ),
-        )
+    if last_train_bar is None:
+        last_train_bar = len(historical_bars) - 1
 
     feature_pipeline_json = None
     if transform is not None:
@@ -73,9 +68,9 @@ def _get_training_metadata(
 
     return ONNXModelMetadata(
         train_start_date=historical_bars[0].timestamp,
-        train_end_date=historical_bars[train_end_idx].timestamp,
+        train_end_date=historical_bars[last_train_bar].timestamp,
         lookback_period=lookback_period,
-        horizon=horizon,
+        target=target,
         val_ratio=val_ratio,
         feature_pipeline=feature_pipeline_json,
     )
@@ -100,20 +95,22 @@ def _add_onnx_metadata(onnx_bytes: bytes, metadata: ONNXModelMetadata) -> bytes:
 
 def extract_validation_bars(
     historical_bars: Sequence[BarData],
-    val_size: int,
+    val_signal_bars: Sequence[int],
     lookback_period: int,
-    horizon: int,
 ) -> List[Sequence[BarData]]:
-    """Helper to extract validation bars chronologically corresponding to the validation split."""
-    n_returns = len(historical_bars) - 1
-    n_raw_samples = n_returns - lookback_period - horizon + 1
-    val_start_idx = n_raw_samples - val_size
-    val_bars = []
-    for j in range(val_size):
-        idx = val_start_idx + j
-        window = historical_bars[idx : idx + lookback_period + 1]
-        val_bars.append(window)
-    return val_bars
+    """The bars up to each validation sample's signal bar (``lookback + 1`` of
+    them), in order, for the output selector."""
+    return [
+        historical_bars[max(0, t - lookback_period) : t + 1] for t in val_signal_bars
+    ]
+
+
+def _prices(bars: Sequence[BarData]) -> pd.DataFrame:
+    """The bars' raw OHLC prices for ``quant_core.analytics.target_returns``."""
+    return pd.DataFrame(
+        {f: [getattr(b, f) for b in bars] for f in ("open", "high", "low", "close")},
+        index=pd.DatetimeIndex([b.timestamp for b in bars]),
+    )
 
 
 class BaseONNXModelTrainer(BaseModelTrainer, ABC):
@@ -140,55 +137,95 @@ class BaseONNXModelTrainer(BaseModelTrainer, ABC):
         """
         Bars → feature matrix → ``self.transform`` → sliding windows → purged,
         embargoed chronological split. Returns ``(X_train, y_train, X_val,
-        y_val)`` with X of shape (samples, lookback, features), or None when
-        there are too few rows. The target is column 0 of the transformed
-        matrix (``y[:, -1, 0]``).
+        y_val)`` with X of shape (samples, lookback, features) and y of shape
+        (samples,), or None when there are too few rows.
+
+        Each window ends on its signal bar t; its label is ``config.target``
+        from t (``quant_core.analytics.target_returns``, total-return prices
+        from the actions given to ``train``), never a column of the features.
+        The signal bars of the split are kept in ``train_signal_bars_`` and
+        ``val_signal_bars_``.
         """
+        target = config.target
         matrix = DatasetBuilder.to_matrix(
             historical_bars, feature_cols=config.feature_cols
         )
-        returns = self.transform.transform(matrix)
+        rows = np.asarray(self.transform.transform(matrix))
 
-        if len(returns) < self.lookback_period + 1:
+        if len(rows) < self.lookback_period + target.exit.offset:
             logger.error(
                 f"Insufficient data for training {type(self).__name__}: "
-                f"{len(returns)} rows for a lookback of {self.lookback_period}."
+                f"{len(rows)} rows for a lookback of {self.lookback_period} "
+                f"and a target ending {target.exit.offset} bars after the signal."
             )
             return None
 
-        returns = np.asarray(returns)
-        width = returns.shape[1] if returns.ndim == 2 else 1
+        width = rows.shape[1] if rows.ndim == 2 else 1
         if width != len(config.feature_cols):
             raise ValueError(
                 f"The feature transform gives {width} columns but feature_cols "
                 f"has {len(config.feature_cols)} ({config.feature_cols}). They must match."
             )
+        rows = rows.reshape(len(rows), width)
 
-        X_raw, y_raw = DatasetBuilder.create_sliding_windows(
-            returns, lookback=self.lookback_period, horizon=config.horizon
+        # The transform drops rows at the start only (FeaturePipeline aligns
+        # on the last row), so row j is bar j + skip.
+        skip = len(historical_bars) - len(rows)
+        signal = np.arange(
+            skip + self.lookback_period - 1,
+            len(historical_bars) - target.exit.offset,
         )
-        return DatasetBuilder.split_train_val_purged_embargoed(
-            X_raw,
-            y_raw,
-            val_ratio=config.validation_split,
-            horizon=config.horizon,
-            embargo_pct=config.embargo_pct,
-        )
+        X = np.stack(
+            [rows[t - skip - self.lookback_period + 1 : t - skip + 1] for t in signal]
+        ).astype(np.float32)
+        y_all = target_returns(
+            _prices(historical_bars), target, getattr(self, "_actions", ())
+        ).to_numpy()
+        y = y_all[signal].astype(np.float32)
 
-    def train(self, historical_bars: Sequence[BarData]) -> bytes:
+        X_train, train_idx, X_val, val_idx = (
+            DatasetBuilder.split_train_val_purged_embargoed(
+                X,
+                np.arange(len(signal)),
+                val_ratio=config.validation_split,
+                horizon=target.horizon,
+                embargo_pct=config.embargo_pct,
+            )
+        )
+        self.train_signal_bars_ = signal[train_idx]
+        self.val_signal_bars_ = signal[val_idx]
+        return X_train, y[train_idx], X_val, y[val_idx]
+
+    def train(
+        self,
+        historical_bars: Sequence[BarData],
+        actions: Sequence[CorporateAction] = (),
+    ) -> bytes:
+        """Trains, then stamps the training metadata (target included) into
+        the model file. ``actions`` are the instrument's corporate actions:
+        the target is on total-return prices (T1-D6)."""
+        self._actions = list(actions)
         onnx_bytes = self._train_to_onnx(historical_bars)
         if not onnx_bytes:
             return onnx_bytes
 
         config = getattr(self, "config", getattr(self, "training_config", None))
-        if config is not None:
-            self.log_to_tensorboard()
+        if config is None:
+            raise ValueError(f"{type(self).__name__} has no trainer config (target).")
+        self.log_to_tensorboard()
 
+        train_bars = getattr(self, "train_signal_bars_", None)
+        last_train_bar = (
+            int(train_bars.max()) + config.target.exit.offset
+            if train_bars is not None and len(train_bars)
+            else None
+        )
         metadata = _get_training_metadata(
             historical_bars=historical_bars,
             lookback_period=self.lookback_period,
-            horizon=config.horizon if config else 1,
-            val_ratio=config.validation_split if config else 0.2,
+            target=config.target,
+            val_ratio=config.validation_split,
             transform=getattr(self, "transform", None),
+            last_train_bar=last_train_bar,
         )
         return _add_onnx_metadata(onnx_bytes, metadata)

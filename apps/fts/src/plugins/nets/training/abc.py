@@ -75,6 +75,7 @@ class BasePyTorchTrainer(BaseONNXModelTrainer):
             "loss_fn": getattr(config, "loss_fn", "none"),
             "lookback": self.lookback_period,
             "horizon": config.horizon,
+            "target": config.target.label,
         }
 
         # Add model config details if available (PyTorch models)
@@ -138,9 +139,8 @@ class BasePyTorchTrainer(BaseONNXModelTrainer):
         if self.output_selector is not None and len(X_val) > 0:
             val_bars = extract_validation_bars(
                 historical_bars=historical_bars,
-                val_size=len(X_val),
+                val_signal_bars=self.val_signal_bars_,
                 lookback_period=self.lookback_period,
-                horizon=self.training_config.horizon,
             )
 
         trained = self._train_model_loop(

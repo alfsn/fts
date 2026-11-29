@@ -3,6 +3,7 @@
 from typing import Any, Dict, List
 
 from pydantic import Field, model_validator
+from quant_core.price_points import TargetSpec
 from trading_bot.core.spec_base import BaseComposableSpec
 from trading_bot.core.spec_models import (
     DateRangeSpec,
@@ -12,6 +13,7 @@ from trading_bot.core.spec_models import (
     PortfolioSpec,
 )
 from trading_bot.execution.spec import SimVenueSpec
+from trading_bot.modeling.targets import check_target_fill
 
 
 class HParamStudySpec(BaseComposableSpec):
@@ -25,6 +27,10 @@ class HParamStudySpec(BaseComposableSpec):
     market: MarketSpec = Field(default_factory=MarketSpec)
     dates: DateRangeSpec = Field(default_factory=DateRangeSpec)
     features: FeatureSetSpec = Field(default_factory=FeatureSetSpec)
+    target: TargetSpec = Field(
+        default_factory=TargetSpec.fill_to_fill,
+        description="What the model predicts (T1); fill to fill, h = 1 by default",
+    )
     search_space: Dict[str, Any] = Field(
         default_factory=dict,
         description="Hyperparameter ranges and distributions for Optuna trial sampling",
@@ -68,6 +74,15 @@ class SweepSpec(BaseComposableSpec):
     test_dates: DateRangeSpec = Field(default_factory=DateRangeSpec)
     venue: SimVenueSpec
     portfolio: PortfolioSpec = Field(default_factory=PortfolioSpec)
+    target: TargetSpec = Field(
+        default_factory=TargetSpec.fill_to_fill,
+        description="What the models predict (T1); fill to fill, h = 1 by default",
+    )
+    allow_target_mismatch: bool = Field(
+        default=False,
+        description="Backtest even when the venue's fill differs from the target's "
+        "entry (a venue sensitivity test); recorded on the run card",
+    )
 
     base_model_params: Dict[str, Any] = Field(
         default_factory=dict, description="Fixed non-swept model hyperparameters"
@@ -75,3 +90,10 @@ class SweepSpec(BaseComposableSpec):
     base_train_params: Dict[str, Any] = Field(
         default_factory=dict, description="Fixed non-swept training parameters"
     )
+
+    @model_validator(mode="after")
+    def _target_matches_fill(self) -> "SweepSpec":
+        # Refuse a mismatch when the spec loads, not after the first model
+        # has trained and been registered.
+        check_target_fill(self.target, self.venue.fill, self.allow_target_mismatch)
+        return self

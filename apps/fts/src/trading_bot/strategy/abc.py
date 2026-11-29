@@ -6,7 +6,9 @@ A strategy's role is to receive data and produce signals.
 """
 
 from abc import ABC, abstractmethod
-from typing import Sequence
+from typing import Optional, Sequence
+
+from quant_core.price_points import TargetSpec
 
 from ..core.schemas import IngestionEngineOutput, TradeSignal
 
@@ -31,6 +33,12 @@ class BaseStrategy(ABC):
         :return: The strategy's name as a string.
         """
         pass
+
+    @property
+    def target(self) -> Optional[TargetSpec]:
+        """What the strategy's model predicts (T1), checked against the
+        venue's fill before a run. None for a strategy without a model."""
+        return None
 
     @abstractmethod
     def evaluate(self, data: IngestionEngineOutput) -> Sequence[TradeSignal]:

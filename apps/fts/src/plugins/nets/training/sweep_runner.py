@@ -41,6 +41,7 @@ def run_model_backtest(
     test_end_date: Union[str, Any],
     venue: SimVenueSpec,
     backtest_params: Optional[Dict[str, Any]] = None,
+    allow_target_mismatch: bool = False,
 ) -> Dict[str, Any]:
     """
     Runs an out-of-sample backtest simulation for a specific candidate ModelRegistryLog entry.
@@ -161,6 +162,7 @@ def run_model_backtest(
             db=db,
             instrument_id=model_entry.instrument_id,
             model_id=model_entry.model_id,
+            allow_target_mismatch=allow_target_mismatch,
         )
         bt_result = bt_engine.run(run_id=run_id, clear_previous_run=True)
 
@@ -243,6 +245,7 @@ def run_parameter_sweep(
             feature_pipeline=spec.features.feature_pipeline,
             run_id=spec.sweep_name,
             status="candidate",
+            target=spec.target,
         )
 
         # Fetch model DB log
@@ -262,6 +265,7 @@ def run_parameter_sweep(
             test_end_date=spec.test_dates.end_date,
             venue=spec.venue,
             backtest_params=backtest_params,
+            allow_target_mismatch=spec.allow_target_mismatch,
         )
 
         trial_result = SweepTrialResult(
