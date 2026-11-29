@@ -34,7 +34,7 @@ Order: **W1**, **W2**, **M1**, **M2a**, **M2b**, **W3a**, **W3b**, **W4**, **M3*
 *   **M6: Live book.** Append-only IBKR fills as `Transaction`s; a quantity break stops trading. [plan](plans/modularization.md#pr-sequence)
 *   **M7: IBKR paper deployment.** [plan](plans/modularization.md#pr-sequence)
 *   **M9: Shadow backtest + Live page.** [plan](plans/modularization.md#pr-sequence)
-*   **A1: Analyser what-if backtest.** Weights + `quant_core.rebalance` → `ledger.replay`. [plan](plans/modularization.md#pr-sequence)
+*   **A1: Analyser what-if backtest.** :done `portfolio-analyser what-if --spec` and the Workbench What-if page. Target weights go through `quant_core.rebalance.simulate` (calendar or drift rule; whole shares at the close; slippage and commission from `quant_core.fills`; dividends as cash on the ex-date), which produces ledger lines. `ledger.replay` values them and the `client-review` figures draw them, labelled "Hypothetical backtest". Corporate actions on share counts get one home next to `adjust`: `analytics.split_ratios` (the ledger's own split loop is gone) and `dividends_per_share`, ready for fts's split- and dividend-adjusted backtest. [plan](plans/modularization.md#a1-design-analyser-what-if)
 
 ## Future stuff (nice to have)
 

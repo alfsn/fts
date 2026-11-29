@@ -45,11 +45,16 @@ def history_symbols(portfolio: Portfolio) -> set[str]:
     currencies = (
         held_currencies(portfolio)
         | {t.currency for t in portfolio.transactions}
-        | {portfolio.benchmark.currency}
+        | {portfolio.benchmark.currency, portfolio.base_currency}
     )
-    if Currency.ARS in currencies | {portfolio.base_currency}:
-        symbols |= {s for local, adr, _ in ARS_CCL_PAIRS for s in (local, adr)}
-    return symbols
+    return symbols | fx_symbols(currencies)
+
+
+def fx_symbols(currencies: set[Currency]) -> set[str]:
+    """What valuing these currencies in USD needs: the CCL pairs for ARS."""
+    if Currency.ARS in currencies:
+        return {s for local, adr, _ in ARS_CCL_PAIRS for s in (local, adr)}
+    return set()
 
 
 def ccl_series(closes: pd.DataFrame, actions: Actions) -> pd.Series:

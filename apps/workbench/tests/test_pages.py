@@ -46,6 +46,15 @@ def test_portfolio_page_shows_an_error_for_a_missing_file(tmp_path):
 
 
 @pytest.mark.usefixtures("databases")
+def test_what_if_page_shows_an_error_for_a_missing_file(tmp_path):
+    app = _run("views/what_if.py")
+    app.text_input[0].set_value(str(tmp_path / "missing.yaml"))
+    app.button[0].click().run()
+    assert not app.exception
+    assert "No such file" in app.error[0].value
+
+
+@pytest.mark.usefixtures("databases")
 def test_cache_and_fx_pages_explain_an_empty_cache():
     assert "empty" in _run("views/cache.py").info[0].value
     assert "No cached daily bars" in _run("views/fx.py").warning[0].value

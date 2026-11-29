@@ -1,0 +1,15 @@
+# What-if (A1): a hypothetical backtest of target weights, NOT a record.
+# `portfolio-analyser what-if --spec examples/what_if.yaml`
+# Weights are fractions (each > 0, summing to at most 1; the rest stays cash).
+# Every ticker trades in `currency`, the base currency.
+currency: USD
+initial_cash: 100000
+start: 2023-11-01
+end: null                      # null: the last cached close
+weights: {SPY: 0.6, AGG: 0.4}
+rule: {kind: calendar, every: month}           # or {kind: threshold, max_deviation: 0.05}
+slippage: {kind: flat, fraction: 0.0005}       # 5 bp against you on each fill
+commission: {kind: per_share, per_share: 0.005, min_per_order: 1.0, max_fraction_of_value: 0.01}  # IBKR Pro fixed, US
+withholding: 0.0               # tax on dividends (0.30 for a non-US holder); also applied to the benchmark
+benchmark: {symbol: AOR, currency: USD}
+risk_free_rate: null           # null: daily 13-week T-bill (^IRX), USD only

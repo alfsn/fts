@@ -6,6 +6,7 @@ dependencies = [
     "click",
     "pandas",
     "plotly",
+    "pyyaml",
     "quant_core",
     "quant_data",
     "quant-ui",

@@ -2,9 +2,11 @@ from .benchmark import align_daily, compute_capture_ratios
 from .corporate_actions import (
     adjust,
     adjust_frame,
+    dividends_per_share,
     local_dates,
     net_of_withholding,
     split_factor,
+    split_ratios,
     unadjust_dividends,
     unadjust_splits,
 )

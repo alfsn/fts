@@ -258,6 +258,76 @@ def client_review(
     console.print(f"Client review dashboard generated at {output_file}")
 
 
+@cli.command("what-if")
+@click.option(
+    "--spec",
+    "spec_path",
+    default=str(review.DEMO_WHAT_IF),
+    show_default=True,
+    help="What-if YAML: weights, rule, slippage, commission, window (A1).",
+)
+@click.option(
+    "--db-url",
+    envvar="MARKET_CACHE_URL",
+    default=None,
+    help="Market-data cache URL (default: the workspace cache shared "
+    "with fts, quant_data.db.cache_url)",
+)
+def what_if(spec_path, db_url):
+    """Backtest target weights: rebalance on a schedule, pay slippage and
+    commission, book dividends, and report like client-review (A1)."""
+    from pathlib import Path
+
+    from portfolio_analyser.visualization.plot_factory import (
+        backward_analytics_figures,
+        what_if_heading,
+        write_report,
+    )
+    from pydantic import ValidationError
+    from rich.console import Console
+
+    console = Console()
+    try:
+        spec = review.load_what_if(spec_path)
+    except (OSError, ValidationError) as e:
+        raise click.ClickException(f"Bad what-if spec {spec_path}: {e}")
+    heading = what_if_heading(spec.weights, spec.rule)
+    console.print(f"[bold blue]{heading}[/bold blue]")
+    try:
+        result = review.prepare_what_if(spec, db_url)
+    except (review.ReviewError, ValueError) as e:
+        raise click.ClickException(str(e))
+
+    for warning in result.warnings:
+        console.print(f"[yellow]{warning}[/yellow]")
+    sim = result.simulation
+    first, last = result.period
+    currency = spec.currency.value
+    console.print(
+        f"Simulated from {first.date()} to {last.date()}: "
+        f"{len(sim.rebalance_days)} rebalances, "
+        f"{sim.trades} trades, "
+        f"{len(result.dropped)} unvalued days dropped."
+    )
+    console.print(
+        f"Costs: commission {sim.commission_paid:,.2f} {currency}, "
+        f"slippage {sim.slippage_cost:,.2f} {currency}."
+    )
+    output_file = f"what_if_{Path(spec_path).stem}.html"
+    write_report(
+        backward_analytics_figures(
+            result.values,
+            result.flows,
+            benchmark=result.benchmark,
+            benchmark_name=result.benchmark_name,
+            risk_free_rate=result.risk_free,
+        ),
+        output_file,
+        heading=heading,
+    )
+    console.print(f"What-if report generated at {output_file}")
+
+
 def _print_breaks(console, breaks):
     """Quantity breaks stop the run (the use case raises); cash breaks are
     warnings (D7)."""
