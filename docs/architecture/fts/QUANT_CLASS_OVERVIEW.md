@@ -109,13 +109,13 @@ graph TD
 
 ## 6. Quant Domain 5: Execution Simulation & Market Impact
 
-### [ExecutionSpec](file:///home/alfred/github/fts/apps/fts/src/trading_bot/execution/spec.py) & [`quant_core.fills`](file:///home/alfred/github/fts/packages/quant_core/src/quant_core/fills.py)
-* **Used in:** task YAMLs (`execution:`), `BacktestSpec` / `SweepSpec`, [`03_custom_backtest.ipynb`](file:///home/alfred/github/fts/notebooks/03_custom_backtest.ipynb)
-* **Quant Business Logic:** How a simulated order fills (M4). A signal on bar $N$ fills on bar $N + $ `delay_bars` (at least 1) at `fill_price` of that bar (`next_bar_open`, the default, or `next_bar_close`), made worse by `slippage` (`flat`: a fraction against the trader on both sides), and pays `commission` (`per_share`, IBKR fixed pricing, or `fraction_of_value`). The rules live in `quant_core.fills`, so the analyser's what-if can reuse them. Rates are fractions (0.001 = 0.1%), and the spec is saved on the run card (`runs.execution`).
+### [SimVenueSpec](file:///home/alfred/github/fts/apps/fts/src/trading_bot/execution/spec.py) & [`quant_core.fills`](file:///home/alfred/github/fts/packages/quant_core/src/quant_core/fills.py)
+* **Used in:** task YAMLs (`venue:` with `kind: simulated`), `BacktestSpec` / `SweepSpec`, [`03_custom_backtest.ipynb`](file:///home/alfred/github/fts/notebooks/03_custom_backtest.ipynb)
+* **Quant Business Logic:** How a simulated order fills (M4). It is the `simulated` kind of a `venue:` block; the other kind, `plugin`, loads a handler by class path. A signal on bar $N$ fills on bar $N + $ `delay_bars` (at least 1) at `fill_price` of that bar (`next_bar_open`, the default, or `next_bar_close`), made worse by `slippage` (`flat`: a fraction against the trader on both sides), and pays `commission` (`per_share`, IBKR fixed pricing, or `fraction_of_value`). The rules live in `quant_core.fills`, so the analyser's what-if can reuse them. Rates are fractions (0.001 = 0.1%), and the spec is saved on the run card (`runs.venue`; a plugin venue saves only its kind and class path, never its params).
 
 ### [SimVenue](file:///home/alfred/github/fts/apps/fts/src/trading_bot/execution/sim_venue.py) & [ExecutionEngine](file:///home/alfred/github/fts/src/trading_bot/execution/engine.py)
 * **Used in:** the runner, `BacktestEngine` pipelines, the sweep runner, [`03_custom_backtest.ipynb`](file:///home/alfred/github/fts/notebooks/03_custom_backtest.ipynb)
-* **Quant Business Logic:** The simulated venue, made only by `trading_bot.execution.build.build_sim_venue(spec)`. It queues orders, fills them as the `ExecutionSpec` says, and reports the commission as `ExecutionResult.fees`. It holds no cash: the Portfolio takes the fees out of cash (a cost, not a cash flow), and the `ExecutionEngine` saves orders and each fill, fees included, through its `RunRecorder`.
+* **Quant Business Logic:** The simulated venue, made only by `trading_bot.execution.build.build_venue(spec)`, which also loads a `kind: plugin` venue. It queues orders, fills them as the `SimVenueSpec` says, and reports the commission as `ExecutionResult.fees`. It holds no cash: the Portfolio takes the fees out of cash (a cost, not a cash flow), and the `ExecutionEngine` saves orders and each fill, fees included, through its `RunRecorder`.
 
 ---
 

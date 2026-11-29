@@ -55,7 +55,7 @@ def _task(model_path, threshold=0.001, **overrides) -> TaskConfig:
         ],
         "sizing_strategy": {"class_path": "tests.unit.test_deployment.FakeStrategy"},
         "loop_driver": {"class_path": "x.Loop", "params": {"start": "2024-01-01"}},
-        "execution_handler": {"class_path": "x.Sim", "params": {"slippage": 0.0}},
+        "venue": {"kind": "plugin", "class_path": "x.Venue", "params": {"fee": 0.0}},
     }
     raw.update(overrides)
     return TaskConfig(**raw)
@@ -108,7 +108,7 @@ def test_run_plumbing_and_cosmetics_are_not_the_version(model, tmp_path):
     for task in (
         _task(model, name="renamed"),
         _task(model, loop_driver={"class_path": "x.Live"}),
-        _task(model, execution_handler={"class_path": "x.Broker"}),
+        _task(model, venue={"kind": "plugin", "class_path": "x.Broker"}),
         _task(moved),
     ):
         assert deployment_ids(task, FixedCode()) == base

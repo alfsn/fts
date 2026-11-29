@@ -197,7 +197,8 @@ def test_full_cli_workflow(isolated_cli_env):
             "class_path": "trading_bot.risk_management.sizing.fixed_amount.FixedAmountSizer",
             "params": {"default_amount_quote": 1000.0},
         },
-        "execution": {
+        "venue": {
+            "kind": "simulated",
             "delay_bars": 1,
             "slippage": {"kind": "flat", "fraction": 0.0},
             "commission": {"kind": "fraction_of_value", "fraction": 0.001},

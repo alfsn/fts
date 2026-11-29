@@ -16,7 +16,7 @@ from trading_bot.core.loop import (
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.data_ingestion.engine import DataIngestionEngine
 from trading_bot.deployment import DeploymentError, GitCodeVersion, deployment_ids
-from trading_bot.execution.build import build_sim_venue
+from trading_bot.execution.build import build_venue, venue_record
 from trading_bot.execution.engine import ExecutionEngine
 from trading_bot.monitoring.logger import setup_logging
 from trading_bot.monitoring.prediction_logger import DatabasePredictionLogger
@@ -113,14 +113,9 @@ def main() -> None:
 
         sizing_strategy = PluginLoader.instantiate(task_config.sizing_strategy)
 
-        # A simulated venue comes from its spec (M4); a real one by class path.
-        # TaskConfig guarantees exactly one of the two.
-        if task_config.execution is not None:
-            execution_handler = build_sim_venue(task_config.execution)
-            venue_name = "SimVenue"
-        else:
-            execution_handler = PluginLoader.instantiate(task_config.execution_handler)
-            venue_name = task_config.execution_handler.class_path
+        # The simulator from its fill rules, or a handler by class path (M4)
+        execution_handler = build_venue(task_config.venue)
+        venue_name = getattr(task_config.venue, "class_path", "SimVenue")
 
         # 6. Bind into Core Orchestration Engines
 
@@ -195,11 +190,7 @@ def main() -> None:
                 strategy_line_id=ids.strategy_line_id,
                 commit=ids.code.commit,
                 dirty=ids.code.dirty,
-                execution=(
-                    task_config.execution.model_dump(mode="json")
-                    if task_config.execution is not None
-                    else None
-                ),
+                venue=venue_record(task_config.venue),
             ),
         )
         recorder.add_segment(

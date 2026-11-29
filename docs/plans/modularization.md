@@ -28,7 +28,7 @@ For each decision: who knows it today, and who should?
 | Which tables make up a run | backtest engine, sweep runner, results, visualizer, sweep visualizer, catalog | `RunStore` (M1) |
 | The price-cache schema | `quant_data`, fts `readers.py`, fts `core/models.py` | `quant_data` only (M2) |
 | What counts as a strategy version | nobody (a new ID per process start) | Deployment ID (M3) |
-| How fills and costs are simulated | simulator if/else, sweep runner `.get` defaults | `ExecutionSpec` + pluggable classes + one builder (M4) |
+| How fills and costs are simulated | simulator if/else, sweep runner `.get` defaults | `venue:` (`SimVenueSpec`) + pluggable classes + one builder (M4) |
 | How IC and its uncertainty are computed | `plugins/nets/training/evaluator.py` | `quant_core.analytics.forecast` (R1) |
 | How experiments are split, searched, scored, accepted | sweep runner, orchestrator, hparam search (overlapping) | one experiment loop (R2) |
 | How models are trained (framework-free parts) | `plugins/nets` | `trading_bot.modeling` (M8) |
@@ -71,7 +71,7 @@ For each decision: who knows it today, and who should?
 | W3a / W3b | Workbench shell; Cache + FX pages | As in the UI plan (split 2026-11-28, UI-plan D12); the Backtests page is built on M1. | — |
 | W4 | Cleanups | As in the UI plan. | — |
 | **M3** | Deployment ID | `deployment_id` = hash(commit, model file, config) and `strategy_line_id` = hash(strategy + config without the model). The line, commit and dirty flag go on the run card, and the deployment on each run segment (orders and predictions reach both through `run_id`). The live runner stops making its run ID from a hash of the start time. [Design](#m3-design-deployment-id) | What a version is |
-| **M4** | Configurable fills | One `ExecutionSpec` (fractions, no `.get` defaults). `FillPrice` (`NextBarOpen` default, `NextBarClose`), `PriceSlip` (exists), `CommissionModel` (`PerShareCommission`) in `quant_core`. One builder turns the spec into `SimVenue`; the live runner and every backtest use it. The run card keeps the spec. [Design](#m4-design-configurable-fills) | How fills and costs are simulated |
+| **M4** | Configurable fills | One `venue:` key; its simulated kind is `SimVenueSpec` (fractions, no `.get` defaults). `FillPrice` (`NextBarOpen` default, `NextBarClose`), `PriceSlip` (exists), `CommissionModel` (`PerShareCommission`) in `quant_core`. One builder turns the spec into `SimVenue`; the live runner and every backtest use it. The run card keeps the spec. [Design](#m4-design-configurable-fills) | How fills and costs are simulated |
 | **R1** | Forecast maths in `quant_core` | `quant_core.analytics.forecast`: `rank_ic(pred, target)` (NaN when undefined), `ic_se_newey_west(pred, target, horizon)` built on the existing `hac_ols`, fold aggregates and their SE. A `ForecastMetrics` model (`extra="forbid"`, `min_obs`). `evaluator.py` calls these; its Pearson IC and `0.0` fallbacks go. | How IC and its SE are computed |
 | **R2** | One experiment loop | `ExperimentSpec` → builder → `run_experiment(spec)`. `search(base_spec, space, sampler, splitter, objective, aggregate, acceptance)` on Optuna, with the study name including a spec hash. Walk-forward folds, holdout scored once, candidate/rejected. Deletes `sweep_runner.py`, the duplicated parts of `orchestrator.py` and `hparam_search.py`, and `SweepSpec` (a sweep becomes a YAML with `sampler: grid`). Win rate comes from `quant_core` (closed round trips, NaN when none). | How experiments are split, searched, scored and accepted |
 | **M8** | Generic training out of `nets` | Trainer registry, `BaseONNXModelTrainer` and the framework-free training base move to `trading_bot.modeling`. `nets` keeps the torch trainers and architectures. A second ONNX family then plugs in a trainer only. | How models are trained |
@@ -154,7 +154,7 @@ on the same deployment. Retraining the model gives a new deployment on the same 
 | `strategies` (minus model-file params), `sizing_strategy`, `market_ids` (sorted) | ✓ | ✓ |
 | model files: bytes → `generate_model_id`, sorted | | ✓ |
 | `git rev-parse HEAD`, plus a hash of `git diff HEAD --binary` (config-independent flags) and the untracked files when the tree is dirty; the task YAML itself is left out | | ✓ |
-| `name`, `loop_driver`, `market_provider`, `execution_handler`, `external_providers`, `extra_models` | | |
+| `name`, `loop_driver`, `market_provider`, `venue` (was `execution_handler`), `external_providers`, `extra_models` | | |
 
 - Canonical JSON (`sort_keys`) → sha256, 16 hex characters. Each payload carries `{"v": 1, "kind": ...}`, and the
   deployment's payload includes the line ID.
@@ -341,7 +341,8 @@ Known limits:
 > Written 2026-11-28 against `5c27a2f` (M3). IBKR prices read on 2026-11-28 from
 > <https://www.interactivebrokers.com/en/pricing/commissions-stocks.php> (United States, IBKR Pro – Fixed).
 
-**In plain words.** A YAML says how a simulated order fills: how many bars later (`delay_bars`), at which price of
+**In plain words.** A YAML's `venue:` key says where orders go: `kind: simulated` (the simulator) or `kind: plugin`
+(a handler loaded by class path). For the simulator it says how an order fills: how many bars later (`delay_bars`), at which price of
 that bar (`fill_price`, the next bar's open by default), how much worse than that price (`slippage`) and what the
 broker charges (`commission`). One builder turns that into a `SimVenue`; the runner and every backtest use it. The
 run card keeps the settings, so a close-fill run and an open-fill run never look alike. The price and cost maths
@@ -384,15 +385,15 @@ lives in `quant_core`, so the analyser's what-if (A1) can charge the same costs.
 
 | # | Decision |
 |---|---|
-| M4-D1 | `ExecutionSpec` (`trading_bot.execution.spec`, `extra="forbid"`, frozen): `delay_bars: int ≥ 1`, `fill_price` (default `NextBarOpen`, D5), `slippage`, `commission`. Only `fill_price` has a default (user). Each pluggable part is a pydantic model with a `kind` discriminator, so the YAML picks the class and its fields are validated: no `class_path`, no untyped params, no `.get`. |
+| M4-D1 | `SimVenueSpec` (`trading_bot.execution.spec`, `extra="forbid"`, frozen): `kind: simulated` (required, so one component file fits tasks and specs), `delay_bars: int ≥ 1`, `fill_price` (default `NextBarOpen`, D5), `slippage`, `commission`. Only `fill_price` has a default (user). Each pluggable part is a pydantic model with a `kind` discriminator, so the YAML picks the class and its fields are validated: no `class_path`, no untyped params, no `.get`. |
 | M4-D2 | `quant_core.fills`: `NextBarOpen` / `NextBarClose` (`price(bar)`), `FlatPriceSlip(fraction)` (`apply(side, price)`, moved from fts with the same maths), `PerShareCommission(per_share, min_per_order, max_fraction_of_value)` (IBKR fixed rule) and `FractionOfValueCommission(fraction)` (user, for crypto), both `commission(quantity, price)`. No fts types. |
 | M4-D3 | `SimVenue` (`trading_bot.execution.sim_venue`) replaces `SimulatedExecutionHandler`: the `BaseExecutionHandler` methods, `on_tick` and a read-only `spec`. The `_balances` copy and `get_account_balances` (from the ABC too; nobody calls it) go, as do `ExecuteDelay`, `KBarExecuteDelay`, `slippage.py` and `abc.PriceSlip`. M5 writes the `Venue` interface against this surface. |
-| M4-D4 | One builder: `trading_bot.execution.build.build_sim_venue(spec)`. `TaskConfig` takes **either** `execution: ExecutionSpec` (simulated) **or** `execution_handler: class_path` (a real venue), never both. |
+| M4-D4 | One key and one builder (second commit). `TaskConfig.venue: VenueSpec`, a union on `kind`: `SimVenueSpec` or `PluginVenueSpec(class_path, params)` (`extra="forbid"`; a `class_path` naming `SimVenue` is rejected). It replaces the first commit's `execution:` / `execution_handler:` pair and its exactly-one validator: one key can't be set twice. `trading_bot.execution.build.build_venue(spec)` (overloaded: a `SimVenueSpec` returns a `SimVenue`) makes either; the runner, the backtests and the sweep all call it. M5 adds `kind: ibkr` with typed fields. |
 | M4-D5 | Commissions are costs, not cash flows (pitfall 8): `ExecutionResult.fees` → `Portfolio` takes them out of cash on both sides → `trade_logs.fees` / `Fill.fees` → `integrity.to_transactions` passes `fees`, so the ledger replay still ties out. The only flow stays the initial deposit. |
-| M4-D6 | The run card keeps the settings (user): `runs.execution` = `ExecutionSpec.model_dump(mode="json")`, written by the runner and `BacktestEngine` from `SimVenue.spec`; NULL for a real venue. The catalog turns it into a `fill_rule` label (e.g. `next_bar_open +1 bar`), and the Workbench Backtests page shows it as "Fill rule". No hash, and execution stays out of `deployment_id`. |
+| M4-D6 | The run card keeps the settings (user): `runs.venue` = `build.venue_record(spec)`, the full `SimVenueSpec` dump, or a plugin's `{kind, class_path}` (never its `params`: a broker's would hold credentials). Written by the runner, and by `BacktestEngine` from `SimVenue.spec` (NULL for any other handler there). The catalog turns it into a `fill_rule` label (e.g. `next_bar_open +1 bar`), and the Workbench Backtests page shows it as "Fill rule". No hash, and execution stays out of `deployment_id`. |
 | M4-D7 | Win rate is net of fees (user): `round_trip_pnls` takes an optional fee per fill and charges each closed lot its pro-rata share of the entry and exit fees. |
-| M4-D8 | `ExecutionRiskSpec` splits: the fill settings become `ExecutionSpec`; `initial_balance`, `quote_currency`, `position_size_pct` become `PortfolioSpec` under `portfolio:`. `SweepSpec` / `BacktestSpec` take both, `execution` required. The sweep calls `build_sim_venue(spec.execution)` and its run_id params include the execution dump (a minimal edit; R2 deletes the file). |
-| M4-D9 | YAMLs: `next_bar_open`, `delay_bars: 1` and `fraction_of_value` 0.001 for BTC/USDT; slippage keeps each file's value (`flat` 0.001 in the execution component, 0.0 in `nets_task.yaml`). An IBKR `per_share` block (0.005 / 1.00 / 0.01) is the commented example for stocks. `market_id:` → `instrument_id:`. |
+| M4-D8 | `ExecutionRiskSpec` splits: the fill settings become `SimVenueSpec`; `initial_balance`, `quote_currency`, `position_size_pct` become `PortfolioSpec` under `portfolio:`. `SweepSpec` / `BacktestSpec` take both, `venue: SimVenueSpec` required, so a backtest can't be pointed at a broker. The sweep calls `build_venue(spec.venue)` and its run_id params include the venue dump (a minimal edit; R2 deletes the file). |
+| M4-D9 | YAMLs: `next_bar_open`, `delay_bars: 1` and `fraction_of_value` 0.001 for BTC/USDT; slippage keeps each file's value (`flat` 0.001 in the venue component, 0.0 in `nets_task.yaml`). An IBKR `per_share` block (0.005 / 1.00 / 0.01) is the commented example for stocks. `market_id:` → `instrument_id:`. The component `specs/components/execution/default_paper_execution.yaml` becomes `specs/components/venue/simulated_binance_spot.yaml`: "paper" will mean IBKR's paper account (a real venue) after M5. |
 
 **Modules**
 
@@ -400,16 +401,16 @@ lives in `quant_core`, so the analyser's what-if (A1) can charge the same costs.
 |---|---|
 | `quant_core.fills` | The fill-price, slippage and commission models (M4-D2) and their discriminated unions `FillPriceModel`, `SlippageModel`, `CommissionModel`. Fractions, `extra="forbid"`, no defaults. |
 | `quant_core.analytics.trades` | `round_trip_pnls` accepts `(qty, price)` or `(qty, price, fee)` fills (M4-D7). |
-| `trading_bot.execution.spec` | `ExecutionSpec`. |
+| `trading_bot.execution.spec` | `SimVenueSpec`, `PluginVenueSpec`, `VenueSpec`. |
 | `trading_bot.execution.sim_venue` | `SimVenue(spec)`: an order queued at tick n fills at tick n + `delay_bars`: `fill_price.price(bar)` → `slippage.apply` → `commission.commission` → `ExecutionResult(avg_price, fees, timestamp=bar time)`. |
-| `trading_bot.execution.build` | `build_sim_venue(spec)`: the only `SimVenue(` call. |
+| `trading_bot.execution.build` | `build_venue(spec)`: the only `SimVenue(` call; `venue_record(spec)` for the card. |
 | `quant_core.models.ExecutionResult` | `fees ≥ 0` (0.0 for a venue that reports none). |
 | `trading_bot.risk_management.portfolio` | Fees out of cash; cost basis stays the price. |
-| `trading_bot.runs` | `trade_logs.fees`, `runs.execution` (JSON); `Fill.fees`, `RunHeader.execution` (a plain dict, so `runs` never imports `execution`); fees in the replay. Schema change: `trading_bot.runs.reset`. |
-| `trading_bot.config`, `__main__` | `TaskConfig.execution` XOR `execution_handler`; the runner builds through the builder and writes the card's `execution`. |
-| `trading_bot.backtesting.engine` | Writes the card's `execution` from the pipeline's `SimVenue`. |
-| `core.spec_models`, `backtesting.spec`, `nets.spec` | `PortfolioSpec`; `execution: ExecutionSpec`. |
-| `nets.training.sweep_runner` | `run_model_backtest(..., execution=...)` builds through the builder; nothing else changes. |
+| `trading_bot.runs` | `trade_logs.fees`, `runs.venue` (JSON); `Fill.fees`, `RunHeader.venue` (a plain dict, so `runs` never imports `execution`); fees in the replay. Schema change: `trading_bot.runs.reset`. |
+| `trading_bot.config`, `__main__` | `TaskConfig.venue`; the runner builds through `build_venue` and writes the card's `venue`. |
+| `trading_bot.backtesting.engine` | Writes the card's `venue` from the pipeline's `SimVenue`. |
+| `core.spec_models`, `backtesting.spec`, `nets.spec` | `PortfolioSpec`; `venue: SimVenueSpec`. |
+| `nets.training.sweep_runner` | `run_model_backtest(..., venue=...)` builds through the builder; nothing else changes. |
 | `trading_bot.core.catalog_repository`, `workbench.views.backtests` | `BacktestRunCatalogItem.fill_rule` from the card; the page draws it as "Fill rule". |
 
 **Quant pitfalls.**
@@ -435,14 +436,18 @@ Known limits:
 6. The training target still starts at close t, not at the fill ("Must verify before R2", item 4).
 7. The binance 0.1% is the regular-tier rate from ccxt's metadata, not read on binance.com.
 8. A venue that reports no fees records 0.0, not NaN (Polymarket charges none today).
+9. `kind: plugin` is untyped (`params` is a free dict) until M5 gives each broker its own kind; a plugin run's card has
+   no fill rules (`fill_rule` is None), since a real venue reports its own fills.
 
 **Tests.**
 1. On one fixture backtest, `next_bar_close` and `next_bar_open` fill at `close[t+1]` and `open[t+1]`.
 2. Sweep regression: two sweep YAMLs differing only in `slippage.fraction` reach `run_model_backtest` as different
-   `ExecutionSpec`s and fill at different prices.
+   `SimVenueSpec`s and fill at different prices.
 3. `PerShareCommission` matches IBKR's four published examples.
 4. A backtest with commission ends with cash lower by the fees, passes the replay check, and its card holds the spec.
 5. A round trip at +0.50 gross with 2.00 of fees is a loss.
+6. A `kind: plugin` task loads its handler, and the card keeps its kind and class path, not its params.
+7. A `BacktestSpec` with `kind: plugin` is rejected.
 
 ## Search config (R2, sketch)
 
@@ -474,8 +479,8 @@ acceptance:
 | `ledger.reconcile(holdings_at, cash_at, portfolio)` | live vs IBKR check, quantity break = stop | `Breaks.ok` is false only on a quantity break; a cash break is a warning ✅ |
 | `hac_ols(y, X, lags)` | Newey-West SE for the IC | takes explicit `lags`; Bartlett, n/(n−k), matches statsmodels ✅. The rank IC is the slope of standardized target ranks on standardized prediction ranks, so its HAC SE is that slope's SE |
 | `newey_west_lags(n)` | lag count | gives `floor(4(n/100)^(2/9))`, i.e. 4 lags at n = 250: **too few when horizon > 5**, so use `max(newey_west_lags(n), horizon − 1)` |
-| `SimulatedExecutionHandler(execution_price_source=...)` | next-bar open | was a string flag, default `"close"`, never set by any spec or YAML: M4 replaced it with `SimVenue` + `ExecutionSpec.fill_price` (default `NextBarOpen`) |
-| `SweepSpec.execution` → `run_model_backtest` | apply the YAML delay and slippage | keys `execution_delay_k`/`slippage_pct` vs read keys `execution_delay_bars`/`slippage_bps`: **were ignored**, defaults k=1, 5 bp used. M4: the sweep builds its venue from `ExecutionSpec` (regression test) |
+| `SimulatedExecutionHandler(execution_price_source=...)` | next-bar open | was a string flag, default `"close"`, never set by any spec or YAML: M4 replaced it with `SimVenue` + `SimVenueSpec.fill_price` (default `NextBarOpen`) |
+| `SweepSpec.execution` → `run_model_backtest` | apply the YAML delay and slippage | keys `execution_delay_k`/`slippage_pct` vs read keys `execution_delay_bars`/`slippage_bps`: **were ignored**, defaults k=1, 5 bp used. M4: the sweep builds its venue from `venue:` (`SimVenueSpec`, regression test) |
 | `optuna.samplers.GridSampler` | a sweep as a search | tries every combination of the given lists ✅ |
 | `optuna.create_study(load_if_exists=True)` | resume a study | joins old trials of a changed spec under the same name: study name must include the spec hash |
 | `quant_core.rebalance` | A1 what-if | exists, has no users yet ✅ |
@@ -554,7 +559,7 @@ can't quietly undo it. A guard arrives **in the PR that makes it true**; adding 
 | W3a | `streamlit` is imported only by `workbench` (forbidden for every package and app, `quant_ui` included); `workbench` never imports `quant_core.analytics` / `metrics`, `quant_data.db` / `providers` / `history`, `sqlalchemy`, or an app's internals (`portfolio_analyser.data_layer` / `main`, `trading_bot.runs` / `backtesting`, `nets`, `argentina`): pages draw and call use cases (`portfolio_analyser.review`, the fts catalog service). Text test: no `cummax` / `pct_change` / `cumprod` / `* 100` in the workbench | contracts + text test |
 | W3b | `quant_data.inspect` never reaches `quant_data.providers`, `yfinance` or `ccxt` (indirect imports included: the inspector only reads). Text test: only `quant_core.intervals.find_gaps` compares a hole with `max_gap` | contract + text test |
 | M3 | Text test: `hashlib` only in `trading_bot.deployment` and the allowlisted model/run/dataset hashes; `rev-parse` and `DeploymentIds(` only in `trading_bot.deployment` | test |
-| M4 | Text test: no `execution_price_source`, `execution_delay_bars`, `execution_delay_k`, `slippage_bps`, `slippage_pct`, `SimulatedExecutionHandler` or `KBarExecuteDelay` in `trading_bot/`, `plugins/` or the notebooks; `SimVenue(` only in `trading_bot/execution/build.py`. Spec test: every fts YAML's `execution:` block loads through `ExecutionSpec` (`extra="forbid"`), and no YAML `class_path` names a simulated venue | test |
+| M4 | Text test: no `execution_price_source`, `execution_delay_bars`, `execution_delay_k`, `slippage_bps`, `slippage_pct`, `SimulatedExecutionHandler`, `KBarExecuteDelay`, `ExecutionSpec`, `build_sim_venue` or `default_paper_execution` in `trading_bot/`, `plugins/`, the notebooks or the specs, and none of those nor `execution_handler:` in the fts READMEs, `docs/architecture` or `DUMB_HOW_TO_USE.md`; `SimVenue(` only in `trading_bot/execution/build.py`. Spec test: no fts YAML has a top-level `execution:` or `execution_handler:`, every `venue:` block loads through `VenueSpec` (`extra="forbid"`), and no YAML `class_path` names a simulated venue | test |
 | R1 | Text test: no `corrcoef`, `spearmanr`, `pearsonr`, `.corr(` or `.corrwith(` in `trading_bot/` or `plugins/` (IC maths only in `quant_core`) | test |
 | R2 | `optuna` is imported only by the search module (`ignore_imports` lists nothing else); `sweep_runner`, `SweepSpec` and `run_model_backtest` don't exist (text test) | contract + test |
 | M8 | `trading_bot` never imports `nets` (core doesn't know the plugin); `trading_bot.modeling` never imports `torch` | contracts |

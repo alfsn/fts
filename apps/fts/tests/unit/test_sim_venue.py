@@ -15,15 +15,16 @@ from quant_core.enums import (
 from quant_core.fills import FlatPriceSlip, FractionOfValueCommission
 from quant_core.models import Instrument, TradFiDetails
 from sqlalchemy.orm import Session
+from trading_bot.config import TaskConfig
 from trading_bot.core.schemas import (
     BarData,
     IngestionEngineOutput,
     MarketData,
     OrderRequest,
 )
-from trading_bot.execution.build import build_sim_venue
+from trading_bot.execution.build import build_venue, venue_record
 from trading_bot.execution.engine import ExecutionEngine
-from trading_bot.execution.spec import ExecutionSpec
+from trading_bot.execution.spec import SimVenueSpec
 from trading_bot.risk_management.portfolio import Portfolio
 from trading_bot.runs import SqlRunRecorder
 
@@ -44,13 +45,14 @@ DETAILS = Instrument(
 
 def venue(delay_bars=1, slippage=0.0, commission=0.0, fill_price=None):
     spec = dict(
+        kind="simulated",
         delay_bars=delay_bars,
         slippage=FlatPriceSlip(fraction=slippage),
         commission=FractionOfValueCommission(fraction=commission),
     )
     if fill_price:
         spec["fill_price"] = {"kind": fill_price}
-    return build_sim_venue(ExecutionSpec(**spec))
+    return build_venue(SimVenueSpec(**spec))
 
 
 def tick(i, open_, close):
@@ -88,14 +90,42 @@ def order(side=OrderSide.BUY, quantity=10.0):
 def test_delay_must_be_at_least_one_bar():
     # A same-bar fill would trade at the close the signal was computed from
     with pytest.raises(ValidationError):
-        ExecutionSpec(
+        SimVenueSpec(
+            kind="simulated",
             delay_bars=0,
             slippage=FlatPriceSlip(fraction=0.0),
             commission=FractionOfValueCommission(fraction=0.0),
         )
 
 
-EXECUTION_YAML = """
+class FakeBroker:
+    """A plugin venue for the test below."""
+
+    def __init__(self, api_key):
+        self.api_key = api_key
+
+
+def test_a_plugin_venue_is_loaded_and_its_params_stay_off_the_card():
+    task = TaskConfig(
+        name="plugin",
+        strategies=[],
+        sizing_strategy={"class_path": "x.Sizer"},
+        market_ids=["GGAL"],
+        venue={
+            "kind": "plugin",
+            "class_path": "tests.unit.test_sim_venue.FakeBroker",
+            "params": {"api_key": "secret"},
+        },
+    )
+    assert build_venue(task.venue).api_key == "secret"
+    assert venue_record(task.venue) == {
+        "kind": "plugin",
+        "class_path": "tests.unit.test_sim_venue.FakeBroker",
+    }
+
+
+VENUE_YAML = """
+kind: simulated
 delay_bars: 1
 fill_price: {{kind: {rule}}}
 slippage: {{kind: flat, fraction: 0.0}}
@@ -107,8 +137,8 @@ commission: {{kind: fraction_of_value, fraction: 0.0}}
     "rule, expected", [("next_bar_open", 100.0), ("next_bar_close", 104.0)]
 )
 def test_yaml_fill_rule_picks_the_price_of_the_next_bar(rule, expected):
-    spec = ExecutionSpec(**yaml.safe_load(EXECUTION_YAML.format(rule=rule)))
-    sim = build_sim_venue(spec)
+    spec = SimVenueSpec(**yaml.safe_load(VENUE_YAML.format(rule=rule)))
+    sim = build_venue(spec)
     sim.on_tick(tick(0, 95.0, 97.0))  # the signal's bar t
     order_id = sim.execute_order(order()).order_id
     sim.on_tick(tick(1, 100.0, 104.0))  # bar t+1
@@ -119,7 +149,8 @@ def test_yaml_fill_rule_picks_the_price_of_the_next_bar(rule, expected):
 
 
 def test_fill_price_defaults_to_next_bar_open():
-    spec = ExecutionSpec(
+    spec = SimVenueSpec(
+        kind="simulated",
         delay_bars=1,
         slippage=FlatPriceSlip(fraction=0.0),
         commission=FractionOfValueCommission(fraction=0.0),

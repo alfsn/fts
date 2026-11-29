@@ -25,8 +25,8 @@ from trading_bot.core.schemas import (
     Instrument,
     MarketData,
 )
-from trading_bot.execution.build import build_sim_venue
-from trading_bot.execution.spec import ExecutionSpec
+from trading_bot.execution.build import build_venue
+from trading_bot.execution.spec import SimVenueSpec
 from trading_bot.risk_management.portfolio import Portfolio
 from trading_bot.runs import (
     EquityPoint,
@@ -168,15 +168,16 @@ def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
     sql_db_session: Session,
 ):
     """M4: fees leave cash on both sides, the saved fills replay with them, the
-    only cash flow is the deposit, and the run card holds the ExecutionSpec."""
-    spec = ExecutionSpec(
+    only cash flow is the deposit, and the run card holds the SimVenueSpec."""
+    spec = SimVenueSpec(
+        kind="simulated",
         delay_bars=1,
         slippage=FlatPriceSlip(fraction=0.0),
         commission=FractionOfValueCommission(fraction=0.001),
     )
     portfolio = Portfolio(initial_balance=10000.0)
     pipeline = _pipeline(portfolio, "AAPL")
-    pipeline.execution.handler = build_sim_venue(spec)
+    pipeline.execution.handler = build_venue(spec)
     t0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
     ticks = [create_mock_tick(t0 + timedelta(days=i), "AAPL", 100.0) for i in range(2)]
 
@@ -209,7 +210,7 @@ def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
     lines = to_transactions(record, "USD")
     assert [t.type for t in lines if t.type not in _TRADES] == [TransactionType.DEPOSIT]
     assert trade_win_rate(record.fills) == 0.0  # flat price, 2.00 of fees: a loss
-    assert record.header.execution == spec.model_dump(mode="json")
+    assert record.header.venue == spec.model_dump(mode="json")
 
 
 def test_backtest_result_metrics_calculation():

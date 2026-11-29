@@ -2,7 +2,7 @@
 imports:
   - "specs/components/markets/btc_usdt_30m.yaml"
   - "specs/components/dates/backtest_2026_june.yaml"
-  - "specs/components/execution/default_paper_execution.yaml"
+  - "specs/components/venue/simulated_binance_spot.yaml"
   - "specs/components/classifiers/dynamic_threshold.yaml"
   - "specs/components/features/ohlcv_transforms.yaml"
 

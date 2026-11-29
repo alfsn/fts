@@ -797,7 +797,7 @@ def test_registry_val_loss_is_nan_without_a_validation_set():
 def test_sweep_yaml_slippage_reaches_the_fills(tmp_path):
     """Regression (M4): the sweep read `execution_delay_bars` / `slippage_bps`
     while its YAML said `execution_delay_k` / `slippage_pct`, so every sweep ran
-    with 5 bp whatever it said. Now the YAML's ExecutionSpec builds the venue:
+    with 5 bp whatever it said. Now the YAML's `venue:` builds the venue:
     a different slippage gives a different fill price and its own run_id."""
     from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
@@ -812,13 +812,14 @@ def test_sweep_yaml_slippage_reaches_the_fills(tmp_path):
     base = yaml.safe_load(
         open("specs/train/BTCUSDT/sweep/lstm_num_layers.yaml", encoding="utf-8")
     )
-    base["imports"] = [i for i in base["imports"] if "execution" not in i]
+    base["imports"] = [i for i in base["imports"] if "components/venue" not in i]
     base["sweep_values"] = [1]
 
     def fill_and_run_id(fraction):
         raw = dict(
             base,
-            execution={
+            venue={
+                "kind": "simulated",
                 "delay_bars": 1,
                 "slippage": {"kind": "flat", "fraction": fraction},
                 "commission": {"kind": "fraction_of_value", "fraction": 0.0},

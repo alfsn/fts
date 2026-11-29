@@ -10,7 +10,7 @@ What a strategy version is (M3). The only module that computes the IDs
   YAML itself is not an edit).
 
 A retrained model is a new deployment on the same line. Run plumbing (task
-name, loop driver, data provider, execution handler) is in neither: a
+name, loop driver, data provider, venue) is in neither: a
 backtest and a live run of one version share its ID.
 """
 

@@ -10,7 +10,7 @@ from quant_core.models import BarData
 from ..core.enums import OrderStatus
 from ..core.schemas import ExecutionResult, IngestionEngineOutput, OrderRequest
 from .abc import BaseExecutionHandler
-from .spec import ExecutionSpec
+from .spec import SimVenueSpec
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +21,9 @@ class SimVenue(BaseExecutionHandler):
     slippage, and pays the commission (``ExecutionResult.fees``).
 
     It holds no cash or positions: the Portfolio is the only book. Make one
-    with ``trading_bot.execution.build.build_sim_venue``."""
+    with ``trading_bot.execution.build.build_venue``."""
 
-    def __init__(self, spec: ExecutionSpec) -> None:
+    def __init__(self, spec: SimVenueSpec) -> None:
         self._spec = spec
         self._market_tick_counts: Dict[str, int] = {}
         self._latest_bars: Dict[str, BarData] = {}
@@ -31,7 +31,7 @@ class SimVenue(BaseExecutionHandler):
         self._order_results: Dict[str, ExecutionResult] = {}
 
     @property
-    def spec(self) -> ExecutionSpec:
+    def spec(self) -> SimVenueSpec:
         """The fill rules, as saved on the run card."""
         return self._spec
 

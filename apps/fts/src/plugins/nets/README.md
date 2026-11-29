@@ -154,8 +154,9 @@ sizing_strategy:
   params:
     base_amount_quote: 1000.0
 
-# How simulated orders fill (trading_bot.execution.spec.ExecutionSpec)
-execution:
+# Where orders go: the simulator and its fill rules (trading_bot.execution.spec.SimVenueSpec)
+venue:
+  kind: simulated
   delay_bars: 1
   fill_price: {kind: next_bar_open}
   slippage: {kind: flat, fraction: 0.001}

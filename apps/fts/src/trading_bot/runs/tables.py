@@ -43,9 +43,10 @@ class RunLog(ResearchBase):
     )
     commit: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     dirty: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
-    # How a simulated run fills (M4): the ExecutionSpec as JSON. NULL for a
-    # real venue. Not part of the deployment ID, so it is kept here.
-    execution: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # Where the orders went (M4): a simulated run's SimVenueSpec as JSON, or
+    # a plugin's {kind, class_path}. Not part of the deployment ID, so it is
+    # kept here.
+    venue: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     start_time: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

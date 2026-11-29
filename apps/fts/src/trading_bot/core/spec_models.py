@@ -43,7 +43,7 @@ class FeatureSetSpec(BaseModel):
 
 class PortfolioSpec(BaseModel):
     """Starting cash, accounting currency and position sizing of a simulated run.
-    How its orders fill is ``trading_bot.execution.spec.ExecutionSpec``."""
+    How its orders fill is ``trading_bot.execution.spec.SimVenueSpec``."""
 
     initial_balance: float = Field(
         default=10000.0, gt=0.0, description="Starting cash balance in quote currency"

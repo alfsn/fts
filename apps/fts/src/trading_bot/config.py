@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Literal, Optional
 from dotenv import dotenv_values
 from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from trading_bot.execution.spec import ExecutionSpec
+from trading_bot.execution.spec import VenueSpec
 
 
 class ComponentConfig(BaseModel):
@@ -45,34 +45,15 @@ class TaskConfig(BaseModel):
     external_providers: List[ComponentConfig] = Field(default_factory=list)
     strategies: List[ComponentConfig]
     sizing_strategy: ComponentConfig
-    # Exactly one of the two: a simulated venue built from its spec (M4), or
-    # a real venue loaded by class path.
-    execution: Optional[ExecutionSpec] = Field(
-        None, description="How a simulated run fills (built into a SimVenue)"
-    )
-    execution_handler: Optional[ComponentConfig] = Field(
-        None,
-        description="A real venue's handler (e.g., PolymarketHandler)",
+    venue: VenueSpec = Field(
+        ...,
+        description="Where orders go: `kind: simulated` (fill rules) or "
+        "`kind: plugin` (a handler by class path)",
     )
     market_ids: List[str]
     extra_models: List[str] = Field(
         default_factory=list, description="Plugin DB models to register"
     )
-
-    @model_validator(mode="after")
-    def _one_venue(self) -> "TaskConfig":
-        if (self.execution is None) == (self.execution_handler is None):
-            raise ValueError(
-                "Set exactly one of `execution` (a simulated run) or "
-                "`execution_handler` (a real venue)."
-            )
-        if self.execution_handler and self.execution_handler.class_path.endswith(
-            ".SimVenue"
-        ):
-            raise ValueError(
-                "A simulated venue is built from `execution:`, not loaded by class_path."
-            )
-        return self
 
 
 from trading_bot.core.loader import PluginLoader

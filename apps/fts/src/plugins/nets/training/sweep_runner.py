@@ -21,9 +21,9 @@ from trading_bot.core.performance import trade_win_rate
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.core.repository import ModelRepository
 from trading_bot.core.schemas import BarData
-from trading_bot.execution.build import build_sim_venue
+from trading_bot.execution.build import build_venue
 from trading_bot.execution.engine import ExecutionEngine
-from trading_bot.execution.spec import ExecutionSpec
+from trading_bot.execution.spec import SimVenueSpec
 from trading_bot.monitoring.prediction_logger import DatabasePredictionLogger
 from trading_bot.risk_management.manager import RiskManager
 from trading_bot.risk_management.portfolio import Portfolio
@@ -39,7 +39,7 @@ def run_model_backtest(
     model_entry: ModelRegistryLog,
     test_start_date: Union[str, Any],
     test_end_date: Union[str, Any],
-    execution: ExecutionSpec,
+    venue: SimVenueSpec,
     backtest_params: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
@@ -66,7 +66,7 @@ def run_model_backtest(
             test_dataset_sha=test_dataset_sha,
             # Fill rules are part of the run: two sweeps that differ only in
             # execution must not share (and overwrite) a run_id.
-            params={**backtest_params, "execution": execution.model_dump(mode="json")},
+            params={**backtest_params, "venue": venue.model_dump(mode="json")},
         )
 
         # Build Strategy Components
@@ -127,7 +127,7 @@ def run_model_backtest(
         risk_manager = RiskManager(portfolio=portfolio, sizer=sizer)
 
         # The simulated venue, from the spec's fill rules (M4)
-        handler = build_sim_venue(execution)
+        handler = build_venue(venue)
         # BacktestEngine.run rebinds both to the run's recorder
         recorder = SqlRunRecorder(run_id=run_id, kind="backtest")
         exec_engine = ExecutionEngine(
@@ -261,7 +261,7 @@ def run_parameter_sweep(
             model_entry=model_entry,
             test_start_date=spec.test_dates.start_date,
             test_end_date=spec.test_dates.end_date,
-            execution=spec.execution,
+            venue=spec.venue,
             backtest_params=backtest_params,
         )
 

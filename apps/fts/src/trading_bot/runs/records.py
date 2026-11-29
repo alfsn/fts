@@ -31,9 +31,10 @@ class RunHeader(_Record):
     strategy_line_id: Optional[str] = None
     commit: Optional[str] = None
     dirty: Optional[bool] = None
-    # The fill rules of a simulated run (ExecutionSpec as JSON, M4); None for
-    # a real venue. A plain dict, so ``runs`` never imports ``execution``.
-    execution: Optional[Dict[str, Any]] = None
+    # Where the orders went (M4): a simulated run's full SimVenueSpec, or a
+    # plugin's {kind, class_path} (never its params). A plain dict, so
+    # ``runs`` never imports ``execution``.
+    venue: Optional[Dict[str, Any]] = None
 
 
 class RunMarket(_Record):

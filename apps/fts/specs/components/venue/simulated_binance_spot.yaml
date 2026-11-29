@@ -1,6 +1,7 @@
-# Reusable Component Spec: Default Execution and Portfolio Parameters
-# How simulated orders fill (trading_bot.execution.spec.ExecutionSpec, M4)
-execution:
+# Reusable Component Spec: the simulator at Binance spot costs, and the portfolio
+# Where orders go (trading_bot.execution.spec.SimVenueSpec, M4)
+venue:
+  kind: simulated               # backtests and sweeps only accept the simulator
   delay_bars: 1                 # a signal on bar t fills on bar t+1
   fill_price:
     kind: next_bar_open

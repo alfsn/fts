@@ -78,7 +78,7 @@ uv run python -m trading_bot --config nets_task.yaml
 
 The backtest's `data_reader` needs an `interval` (e.g. `"30m"`), the same one the model was trained on. A symbol cached at two intervals is two separate series.
 
-The task's `execution:` block says how simulated orders fill: `delay_bars` (a signal on bar t fills on bar t+1 with `1`), `fill_price` (`next_bar_open`, the default, or `next_bar_close`), `slippage` and `commission`, as fractions (`0.001` = 0.1%). `nets_task.yaml` shows a crypto fee and, commented out, IBKR's per-share pricing for stocks. A real broker uses `execution_handler: {class_path: ...}` instead; a task has exactly one of the two. The run card saves the `execution` block, so runs with different fill rules can be told apart.
+The task's `venue:` block says where orders go. With `kind: simulated` it gives the simulator's fill rules: `delay_bars` (a signal on bar t fills on bar t+1 with `1`), `fill_price` (`next_bar_open`, the default, or `next_bar_close`), `slippage` and `commission`, as fractions (`0.001` = 0.1%). `nets_task.yaml` shows a crypto fee and, commented out, IBKR's per-share pricing for stocks. A handler loaded by class path uses `venue: {kind: plugin, class_path: ..., params: ...}` instead. Backtest and sweep specs accept only `kind: simulated`. The run card saves the `venue` block (a plugin's kind and class path only, never its params), so runs with different fill rules can be told apart.
 
 > [!NOTE]
 > Want to see how you did? Check `apps/fts/runs/reports/` — backtests export standalone interactive `.html` reports you can open directly in your browser.

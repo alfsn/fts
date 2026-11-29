@@ -196,15 +196,21 @@ def test_ic_maths_only_in_quant_core():
 FTS = REPO / "apps" / "fts"
 
 
-def test_fills_come_from_the_execution_spec():
-    """M4: the old fill flags and simulator are gone (the sweep's ignored keys
-    included), and only the builder makes a SimVenue."""
+def test_fills_come_from_the_venue_spec():
+    """M4: the old fill flags, simulator and venue keys are gone (the sweep's
+    ignored keys included), and only the builder makes a SimVenue."""
     old = (
         r"execution_price_source|execution_delay_bars|execution_delay_k"
         r"|slippage_bps|slippage_pct|SimulatedExecutionHandler|KBarExecuteDelay"
+        r"|\bExecutionSpec\b|build_sim_venue|default_paper_execution"
     )
     assert _source_hits(old, APP_SOURCES[:2]) == []
     assert _source_hits(old, [FTS / "notebooks"], glob="*.ipynb") == []
+    assert _source_hits(old, [FTS / "specs"], glob="*.yaml") == []
+    docs = [FTS / "src", REPO / "docs" / "architecture"]
+    assert _source_hits(old + r"|execution_handler:", docs, glob="*.md") == []
+    how_to = (REPO / "DUMB_HOW_TO_USE.md").read_text()
+    assert re.search(old + r"|execution_handler:", how_to) is None
     builder = FTS / "src" / "trading_bot" / "execution" / "build.py"
     makers = _source_hits(r"(?<!class )\bSimVenue\(", APP_SOURCES[:2])
     assert makers == [m for m in makers if m.startswith(str(builder.relative_to(REPO)))]
@@ -217,13 +223,16 @@ def _fts_yamls():
     )
 
 
-def test_every_execution_yaml_is_an_execution_spec():
-    """M4: every `execution:` block in fts's YAMLs loads as an ExecutionSpec
-    (extra="forbid", so a misspelt key fails), and no YAML loads a simulated
-    venue by class path (it would bypass the builder)."""
+def test_every_venue_yaml_is_a_venue_spec():
+    """M4: no fts YAML keeps the old `execution:` / `execution_handler:` keys,
+    every `venue:` block loads as a VenueSpec (extra="forbid", so a misspelt
+    key fails), and no YAML loads the simulator by class path (it would
+    bypass the builder)."""
     import yaml
-    from trading_bot.execution.spec import ExecutionSpec
+    from pydantic import TypeAdapter
+    from trading_bot.execution.spec import VenueSpec
 
+    venue = TypeAdapter(VenueSpec)
     checked = 0
     for path in _fts_yamls():
         text = path.read_text()
@@ -232,10 +241,11 @@ def test_every_execution_yaml_is_an_execution_spec():
         )
         assert venue_by_path is None, path
         raw = yaml.safe_load(text) or {}
-        if "execution" in raw:
-            ExecutionSpec(**raw["execution"])
+        assert not {"execution", "execution_handler"} & raw.keys(), path
+        if "venue" in raw:
+            venue.validate_python(raw["venue"])
             checked += 1
-    assert checked >= 2  # nets_task.yaml and the default execution component
+    assert checked >= 2  # nets_task.yaml and the simulator component
 
 
 def test_run_reset_drops_only_run_tables(tmp_path):

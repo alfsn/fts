@@ -18,9 +18,11 @@ sizing_strategy:
   class_path: "trading_bot.risk_management.sizing.fixed_amount.FixedAmountSizer"
   params:
     default_amount_quote: 1000.0
-# How simulated orders fill (M4): built into a SimVenue. A real venue uses
-# `execution_handler: {class_path: ...}` instead; a task has exactly one.
-execution:
+# Where orders go (M4). `kind: simulated` is the simulator and its fill rules;
+# a handler loaded by class path is
+#   venue: {kind: plugin, class_path: "...", params: {...}}
+venue:
+  kind: simulated
   delay_bars: 1                 # a signal on bar t fills on bar t+1
   fill_price:
     kind: next_bar_open         # or next_bar_close; next_bar_open if left out

@@ -196,7 +196,7 @@ class BacktestCatalogRepository:
                     model_id=record.model_id,
                     strategy_line_id=header.strategy_line_id,
                     deployment_id=record.deployment_id,
-                    fill_rule=_fill_rule(header.execution),
+                    fill_rule=_fill_rule(header.venue),
                     hyperparameters=(
                         model.hyperparameters
                         if model is not None and isinstance(model.hyperparameters, dict)
@@ -401,8 +401,9 @@ class CatalogQueryService:
         }
 
 
-def _fill_rule(execution: Optional[dict]) -> Optional[str]:
-    """A short label of a run's fill rules (the card's ExecutionSpec, M4)."""
-    if not execution:
+def _fill_rule(venue: Optional[dict]) -> Optional[str]:
+    """A short label of a simulated run's fill rules (the card's venue, M4);
+    None for a plugin venue, which reports its own fills."""
+    if not venue or venue.get("kind") != "simulated":
         return None
-    return f"{execution['fill_price']['kind']} +{execution['delay_bars']} bar"
+    return f"{venue['fill_price']['kind']} +{venue['delay_bars']} bar"
