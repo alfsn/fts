@@ -2,9 +2,11 @@ from typing import List, Sequence, Tuple
 
 import numpy as np
 from trading_bot.core.schemas import BarData
-
-from ..enums import PredictionSignal
-from .abc import BaseOutputSelector, BaseRegressionOutputSelector
+from trading_bot.modeling import (
+    BaseOutputSelector,
+    BaseRegressionOutputSelector,
+    PredictionSignal,
+)
 
 
 class SimpleThresholdClassifier(BaseRegressionOutputSelector):

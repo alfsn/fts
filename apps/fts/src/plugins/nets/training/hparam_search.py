@@ -8,20 +8,7 @@ from typing import Optional, Union
 
 import optuna
 import yaml
-from nets.models import (
-    BaseTrainerConfig,
-    CNNConfig,
-    LSTMConfig,
-    NNTrainingConfig,
-    RNNConfig,
-)
-from nets.training import (
-    CNNTrainer,
-    LinearRegressionTrainer,
-    LSTMTrainer,
-    RNNTrainer,
-    XGBoostTrainer,
-)
+from nets.models import NNTrainingConfig
 from quant_data.db import MarketDataRepository
 from trading_bot.config import settings
 from trading_bot.core.bars import load_research_bars
@@ -31,8 +18,8 @@ from trading_bot.core.repository import ModelRepository
 
 logger = logging.getLogger(__name__)
 
-from nets.training.evaluator import registry_metrics
-from nets.training.registry import TRAINER_REGISTRY
+from trading_bot.core.transforms import BaseTransform
+from trading_bot.modeling import get_trainer_and_config, registry_metrics
 from trading_bot.utils.model_id import generate_model_id
 
 
@@ -125,10 +112,10 @@ def run_hparam_search(
         dataset_id = dataset_obj.dataset_id
 
     model_type = spec.study.model_type
-    if model_type not in TRAINER_REGISTRY:
-        raise ValueError(f"Model type {model_type} not found in TRAINER_REGISTRY.")
+    trainer_cls, config_cls = get_trainer_and_config(model_type)
 
-    trainer_cls, config_cls = TRAINER_REGISTRY[model_type]
+    # The spec's feature pipeline (None → the trainer's default LogReturnTransform).
+    pipeline_spec = spec.features.feature_pipeline
 
     def objective(trial: optuna.Trial) -> float:
         trial_params = parse_search_space(trial, spec.search_space)
@@ -148,21 +135,31 @@ def run_hparam_search(
         model_params = {
             k: v for k, v in trial_params.items() if k in config_cls.model_fields
         }
-        model_config = config_cls(**model_params)
 
         import inspect
 
         sig = inspect.signature(trainer_cls.__init__)
+        if "model_config" not in sig.parameters:
+            # A one-config trainer (sklearn, XGBoost) reads its features from it,
+            # as in the orchestrator; the torch trainers read training_config.
+            model_params["feature_cols"] = spec.features.feature_cols
+            model_params["lookback_period"] = spec.features.lookback_period
+        model_config = config_cls(**model_params)
+        trainer_kwargs = {}
+        if pipeline_spec and "transform" in sig.parameters:
+            trainer_kwargs["transform"] = BaseTransform.from_dict(pipeline_spec)
         if "model_config" in sig.parameters:
             trainer = trainer_cls(
                 lookback_period=spec.features.lookback_period,
                 model_config=model_config,
                 training_config=training_config,
+                **trainer_kwargs,
             )
         else:
             trainer = trainer_cls(
                 lookback_period=spec.features.lookback_period,
                 config=model_config,
+                **trainer_kwargs,
             )
 
         # Train model
@@ -197,6 +194,8 @@ def run_hparam_search(
                     hyperparameters={
                         **trial_params,
                         "feature_cols": spec.features.feature_cols,
+                        "lookback_period": spec.features.lookback_period,
+                        "feature_pipeline": trainer.transform.to_dict(),
                     },
                     metrics=metrics,
                     run_id=run_id,

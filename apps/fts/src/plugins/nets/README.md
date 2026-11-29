@@ -17,31 +17,34 @@ The plugin follows a decoupled pipeline to ensure that trading logic is isolated
 
 ## 2. Package Layout
 
-The plugin codebase is organized into domain-focused subfolders under `src/plugins/nets/`:
+The framework-free parts every model family shares live in core, in `trading_bot.modeling`:
+the trainer interfaces (`BaseModelTrainer`, `BaseONNXModelTrainer`), `BaseTrainerConfig`, the ONNX model
+metadata (`ONNXModelMetadata`), the `ONNXPredictor`, the signal enum (`PredictionSignal`) and the selector
+interfaces (`BaseOutputSelector`, `BaseRegressionOutputSelector`), the validation scorer (`MetricsCalculator`,
+`registry_metrics`) and the trainer registry. They import no ML library.
 
-*   **`output_selectors/`**: Definitions and implementations for return/probability selectors and thresholding:
-    *   `abc.py`: Abstract Base Classes (`BaseOutputSelector`, `BaseRegressionOutputSelector`).
-    *   `output_selectors.py`: Concrete selectors (`SimpleThresholdClassifier`, `DynamicThresholdClassifier`, `ClassificationOutputSelector`, `QuantileOutputSelector`).
+The plugin holds the model families, organized into domain-focused subfolders under `src/plugins/nets/`:
+
+*   **`output_selectors/`**: Concrete selectors (`SimpleThresholdClassifier`, `DynamicThresholdClassifier`, `ClassificationOutputSelector`, `QuantileOutputSelector`).
 *   **`models/`**: Neural network structures and validation schemas:
     *   `models.py`: Concrete PyTorch model structures (`SimpleCNN`, `SimpleRNN`, `SimpleLSTM`).
-    *   `schemas.py`: Pydantic config schemas (`CNNConfig`, `LSTMConfig`, `NNTrainingConfig`, `BaseTrainerConfig`).
-*   **`training/`**: ML model trainers and validation/evaluation utilities:
-    *   `training.py`: Concrete trainers (`CNNTrainer`, `LSTMTrainer`, `XGBoostTrainer`, etc.).
-    *   `evaluator.py`: Cross-validation helpers (`MetricsCalculator`, `ValidationEvaluator`).
-*   **`inference/`**: ONNX engine:
-    *   `inference.py`: Standardized `ONNXPredictor`.
+    *   `schemas.py`: Pydantic config schemas (`CNNConfig`, `LSTMConfig`, `RNNConfig`, `NNTrainingConfig`, `XGBoostConfig`).
+*   **`training/`**: ML model trainers and the torch validation loop:
+    *   `training.py`: Concrete trainers (`CNNTrainer`, `LSTMTrainer`, `XGBoostTrainer`, etc.), each registered with `@register_trainer`.
+    *   `abc.py`: `BasePyTorchTrainer` (training loop, TensorBoard logging, ONNX export).
+    *   `evaluator.py`: `ValidationEvaluator` (the torch validation loop, scored by `MetricsCalculator`).
 *   **`sizing/`**: Sizer plugin implementation (`ConfidenceSizer`).
 
 ---
 
 ## 3. Core Components
 
-### `ONNXPredictor`
+### `ONNXPredictor` (`trading_bot.modeling`)
 The heart of the inference engine. It loads an ONNX model file and performs standardized inference. 
 *   **Contract**: Accepts arbitrary `numpy.ndarray` or `Dict[str, np.ndarray]` inputs and returns an `ndarray` of predictions. Input preparation is delegated to the `Transform` layer or the Strategy.
 *   **Version**: `model_file_params = ("model_path",)` tells `trading_bot.deployment` that `model_path` names the model file. The file's bytes go into the deployment ID, and the path is left out of the strategy line. A new predictor that loads a file declares the same thing.
 
-### `BaseOutputSelector`
+### `BaseOutputSelector` (`trading_bot.modeling`)
 Converts model predictions into unified signals and confidence.
 *   **`BaseRegressionOutputSelector`**: Abstract base for regression return predictions. Subclasses:
     *   **`SimpleThresholdClassifier`**: Uses a fixed threshold to filter noise and computes return-based confidence.
@@ -49,8 +52,10 @@ Converts model predictions into unified signals and confidence.
 *   **`ClassificationOutputSelector`**: Converts probabilities to signals using configured class labels.
 *   **`QuantileOutputSelector`**: Converts `[q10, q50, q90]` quantile predictions using spread-based confidence.
 
-### `BaseModelTrainer`
-Standardized interfaces for offline training and ONNX export:
+### `BaseModelTrainer` (`trading_bot.modeling`)
+Standardized interfaces for offline training and ONNX export. `BaseONNXModelTrainer.train` stamps the training
+dates, lookback, horizon and feature pipeline into the exported file, and `_prepare_windows` gives every family the
+same windows and purged split. The plugin's trainers:
 *   **`LinearRegressionTrainer`**: Baseline statistical model.
 *   **`XGBoostTrainer`**: Gradient boosting for non-linear patterns.
 *   **`CNNTrainer`**: Convolutional Neural Network for sequence/pattern recognition.
@@ -64,7 +69,7 @@ Standardized interfaces for offline training and ONNX export:
 Neural network models are dynamically configured and validated using Pydantic models defined in `models/schemas.py`, while their network structures reside in `models/models.py`.
 
 ### Configuration Schemas (`models/schemas.py`)
-*   **`BaseTrainerConfig`**: Holds basic options common to all trainers (e.g. `lookback_period` and `feature_cols`).
+*   **`BaseTrainerConfig`** (`trading_bot.modeling`): Holds basic options common to all trainers (e.g. `lookback_period` and `feature_cols`).
 *   **`NNTrainingConfig`**: Deep learning training configurations (epochs, batch size, learning rate, optimizer, loss function, and TensorBoard logging directory).
 *   **`CNNConfig`**: Specific hyperparameters for CNNs (channels, kernels, pooling sizes, dropout). Inherits from `NNTrainingConfig`.
 *   **`RNNConfig` & `LSTMConfig`**: Specific recurrent architecture parameters (hidden dimension, layers, dropout, bidirectional options). Both inherit from `NNTrainingConfig`.
@@ -114,7 +119,7 @@ strategies:
       lookback_period: 20
       name_suffix: "v1"
       predictor:
-        class_path: "nets.inference.ONNXPredictor"
+        class_path: "trading_bot.modeling.inference.ONNXPredictor"
         params:
           model_path: "models/my_lstm_model.onnx"
       transform:
@@ -160,13 +165,14 @@ sizing_strategy:
 ## 7. Development Workflow
 
 ### Adding a New Trainer
-1.  Implement `BaseModelTrainer` (or inherit from `BasePyTorchTrainer`) in `training/training.py`.
-2.  Define any custom architecture in `models/models.py` and its configuration schema in `models/schemas.py`.
-3.  Ensure the `train()` method returns the serialized ONNX bytes.
-4.  Add any new dependencies to `pyproject.toml`.
+1.  Inherit from `trading_bot.modeling.BaseONNXModelTrainer` (or `BasePyTorchTrainer` for a torch model) and implement `_train_to_onnx`. Call `self._prepare_windows(bars, config)` for the windows and purged split.
+2.  Define any custom architecture in `models/models.py` and its configuration schema (a `BaseTrainerConfig` subclass) in `models/schemas.py`.
+3.  Register it: `@register_trainer("my_model", config=MyConfig)` on the class. A YAML then names it with `model_type: "my_model"`.
+4.  The module holding the trainer must be listed under `[project.entry-points."fts.trainers"]` in the plugin's `pyproject.toml` (nets lists `nets.training`). A new plugin adds its own line, then runs `uv sync --all-extras --dev --all-packages`.
+5.  Add any new dependencies to `pyproject.toml`.
 
 ### Adding a New Output Selector
-1.  Implement `BaseOutputSelector` (or inherit from `BaseRegressionOutputSelector`) in `output_selectors/output_selectors.py`.
+1.  Implement `trading_bot.modeling.BaseOutputSelector` (or inherit from `BaseRegressionOutputSelector`) in `output_selectors/output_selectors.py`.
 2.  Return a `(PredictionSignal, confidence)` tuple from `select_output()`.
 
 ---
@@ -190,7 +196,7 @@ Standard cross-validation and splits leak information when label windows overlap
 
 ### 4. Metrics & Evaluation
 - **`TimeSeriesDataset`**: An idiomatic PyTorch dataset that converts inputs and targets to float32 tensors and transposes inputs to `[batch, features, sequence_length]`.
-- **`MetricsCalculator`**: A model-agnostic class that calculates the validation losses on raw predictions and targets, and takes the forecast scores from `quant_core.metrics.compute_forecast_metrics` (a `ForecastMetrics` under `metrics["forecast"]`): the rank IC (Spearman) with its Newey-West standard error, the directional hit rate (zero signs left out) and the rank IC decay at lags 0 to 5. Every score is NaN below 30 pairs (`n_obs`) or when undefined (e.g. constant predictions), never 0.0. The hit rate also needs 30 pairs where neither the prediction nor the target is zero (`hit_n`); zero targets are common, so the hit rate can be NaN while the IC is defined. Each decay lag `k` is scored on the `n_obs - k` shifted pairs and is NaN when fewer than 30 are left. `registry_metrics` turns a trainer's `best_val_metrics` into the registry's `val_loss`, `val_ic`, `val_ic_se`, `val_ic_n`, `val_min_obs` and `val_hit_rate`; without a validation set they are all NaN. An undefined score is stored as JSON `null`.
+- **`MetricsCalculator`** (`trading_bot.modeling.evaluation`): A model-agnostic class that calculates the validation losses on raw predictions and targets, and takes the forecast scores from `quant_core.metrics.compute_forecast_metrics` (a `ForecastMetrics` under `metrics["forecast"]`): the rank IC (Spearman) with its Newey-West standard error, the directional hit rate (zero signs left out) and the rank IC decay at lags 0 to 5. Every score is NaN below 30 pairs (`n_obs`) or when undefined (e.g. constant predictions), never 0.0. The hit rate also needs 30 pairs where neither the prediction nor the target is zero (`hit_n`); zero targets are common, so the hit rate can be NaN while the IC is defined. Each decay lag `k` is scored on the `n_obs - k` shifted pairs and is NaN when fewer than 30 are left. `registry_metrics` turns a trainer's `best_val_metrics` into the registry's `val_loss`, `val_ic`, `val_ic_se`, `val_ic_n`, `val_min_obs` and `val_hit_rate`; without a validation set they are all NaN. An undefined score is stored as JSON `null`.
 - **`get_scored_models`** (`training/hparam_search.py`, used by notebook 02): ranks the registered models by a composite of min-max scaled IC, hit rate and validation loss (weights 0.4 / 0.4 / 0.2). A model is ranked only when its `val_loss` and `val_ic` are defined; when its hit rate is undefined, the other two weights are rescaled. The rest are listed last with `composite_score` NaN and an `unscored_reason`:
 
   | `unscored_reason` | Cause | What to do |

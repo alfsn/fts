@@ -183,7 +183,7 @@ def test_full_cli_workflow(isolated_cli_env):
                     "lookback_period": 20,
                     "allow_in_sample": True,
                     "predictor": {
-                        "class_path": "nets.inference.inference.ONNXPredictor",
+                        "class_path": "trading_bot.modeling.inference.ONNXPredictor",
                         "params": {"model_path": model_log.onnx_path},
                     },
                     "output_selector": {

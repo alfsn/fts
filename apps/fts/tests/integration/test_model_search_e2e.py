@@ -207,3 +207,35 @@ def test_all_config_files_integration(temp_db_and_config, tmp_path):
         assert os.path.exists(m.onnx_path)
 
         db.close()
+
+
+@pytest.mark.parametrize("model_type", ["lstm", "linear_regression"])
+def test_search_trains_on_the_spec_features(temp_db_and_config, model_type):
+    """The spec's feature pipeline, columns and lookback reach every trainer
+    (they used to be dropped, so OHLCV specs trained on close-only defaults)."""
+    import json
+    from pathlib import Path
+
+    import onnx
+    from trading_bot.core.models import ModelRegistryLog
+    from trading_bot.core.transforms import BaseTransform
+
+    root = Path(__file__).resolve().parents[2]
+    features = yaml.safe_load(
+        (root / "specs/components/features/ohlcv_transforms.yaml").read_text()
+    )["features"]
+    features["lookback_period"] = 10
+    config = yaml.safe_load(temp_db_and_config.read_text())
+    config["features"] = features
+    config["study"].update(n_trials=1, model_type=model_type)
+    temp_db_and_config.write_text(yaml.safe_dump(config))
+
+    run_hparam_search(str(temp_db_and_config))
+
+    db = create_db_session(settings.DATABASE_URL)
+    (m,) = db.query(ModelRegistryLog).filter_by(model_type=model_type).all()
+    db.close()
+    meta = {p.key: p.value for p in onnx.load(m.onnx_path).metadata_props}
+    expected = BaseTransform.from_dict(features["feature_pipeline"]).to_dict()
+    assert json.loads(meta["feature_pipeline"]) == expected
+    assert meta["lookback_period"] == "10"

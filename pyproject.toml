@@ -16,6 +16,9 @@ dependencies = [
     "anywidget",
     "nbformat",
     "ipykernel",
+    # fts core no longer depends on its plugins (M8); the workspace installs them.
+    "fts-plugin-nets",
+    "fts-plugin-argentina",
 ]
 
 [project.optional-dependencies]
@@ -86,6 +89,7 @@ source_modules = [
     "trading_bot.core",
     "trading_bot.data_ingestion",
     "trading_bot.execution",
+    "trading_bot.modeling",
     "trading_bot.monitoring",
     "trading_bot.risk_management",
     "trading_bot.strategy",
@@ -103,6 +107,29 @@ type = "forbidden"
 source_modules = ["trading_bot", "nets", "argentina"]
 forbidden_modules = ["quant_data.db.models"]
 # quant_data.db's __init__ imports its models; fts uses the repository, cache_url and init_cache.
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "fts core never imports a model plugin or torch (M8)"
+type = "forbidden"
+source_modules = ["trading_bot"]
+forbidden_modules = ["nets", "plugins", "torch"]
+
+[[tool.importlinter.contracts]]
+name = "trading_bot.modeling is framework-free (M8)"
+type = "forbidden"
+source_modules = ["trading_bot.modeling"]
+forbidden_modules = [
+    "torch",
+    "sklearn",
+    "xgboost",
+    "skl2onnx",
+    "onnxmltools",
+    "tensorboard",
+    "optuna",
+]
+# trading_bot.core.transforms builds on sklearn's BaseEstimator, and modeling
+# uses those transforms; the rule is about modeling's own imports.
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
@@ -163,6 +190,10 @@ name = "quant_ui draws only: no data access"
 type = "forbidden"
 source_modules = ["quant_ui"]
 forbidden_modules = ["quant_data", "sqlalchemy", "yfinance", "ccxt"]
+
+[tool.uv.sources]
+fts-plugin-nets = { workspace = true }
+fts-plugin-argentina = { workspace = true }
 
 [tool.uv.workspace]
 members = [
