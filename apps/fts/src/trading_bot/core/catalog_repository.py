@@ -402,8 +402,19 @@ class CatalogQueryService:
 
 
 def _fill_rule(venue: Optional[dict]) -> Optional[str]:
-    """A short label of a simulated run's fill rules (the card's venue, M4);
-    None for a plugin venue, which reports its own fills."""
+    """A short label of a simulated run's fill rules (the card's venue, M4):
+    price, delay, slippage and commission, so runs that differ in any of them
+    read differently. None for a plugin venue, which reports its own fills."""
     if not venue or venue.get("kind") != "simulated":
         return None
-    return f"{venue['fill_price']['kind']} +{venue['delay_bars']} bar"
+    return (
+        f"{venue['fill_price']['kind']} +{venue['delay_bars']} bar · "
+        f"slippage {_rule_label(venue['slippage'])} · "
+        f"commission {_rule_label(venue['commission'])}"
+    )
+
+
+def _rule_label(rule: dict) -> str:
+    """A fill rule as its kind and fields, e.g. ``flat fraction=0.001``."""
+    fields = " ".join(f"{k}={v}" for k, v in rule.items() if k != "kind")
+    return f"{rule['kind']} {fields}".strip()

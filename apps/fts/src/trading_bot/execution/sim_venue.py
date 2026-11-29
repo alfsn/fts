@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from quant_core.enums import OrderSide
 from quant_core.models import BarData
 
 from ..core.enums import OrderStatus
@@ -42,6 +43,17 @@ class SimVenue(BaseExecutionHandler):
     @property
     def is_simulated(self) -> bool:
         return True
+
+    def venue_record(self) -> dict:
+        """The full fill rules, as saved on the run card."""
+        return self._spec.model_dump(mode="json")
+
+    def buy_cost(self, quantity: float, price: float) -> float:
+        """The order's value at ``price`` made worse by the slippage, plus the
+        commission. ``price`` is the price the order was sized at; the fill
+        bar's price is not known yet, so a gap can still cost more."""
+        slipped = self._spec.slippage.apply(OrderSide.BUY, price)
+        return quantity * slipped + self._spec.commission.commission(quantity, slipped)
 
     def execute_order(self, order: OrderRequest) -> ExecutionResult:
         """Queues the order to fill ``delay_bars`` bars from now."""

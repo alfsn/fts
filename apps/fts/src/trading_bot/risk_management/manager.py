@@ -13,6 +13,7 @@ from ..core.schemas import (
     SizingOutput,
     TradeSignal,
 )
+from ..execution.abc import BaseExecutionHandler
 from .abc import BaseSizingStrategy
 from .portfolio import Portfolio
 
@@ -36,6 +37,7 @@ class RiskManager:
         sizer: BaseSizingStrategy,
         max_allocation_per_market: float = 0.25,
         max_total_positions: int = 10,
+        venue: Optional[BaseExecutionHandler] = None,
     ):
         """
         Initializes the RiskManager.
@@ -46,11 +48,15 @@ class RiskManager:
                                           allocate to a single market.
         :param max_total_positions: The max number of concurrent
                                     open positions.
+        :param venue: Where the orders go; a BUY must afford its
+                      ``buy_cost`` (slippage and commission included).
+                      Without one, only the order's value is checked.
         """
         self.portfolio = portfolio
         self.quantityr = sizer
         self.max_allocation_per_market = max_allocation_per_market
         self.max_total_positions = max_total_positions
+        self.venue = venue
         logger.info(
             f"RiskManager initialized with sizer: {sizer.strategy_type.value}, "
             f"max_allocation: {max_allocation_per_market*100}%, "
@@ -202,14 +208,19 @@ class RiskManager:
             )
             return False
 
-        # Check 2: Available Balance (for BUYs)
+        # Check 2: Available Balance (for BUYs), costs included
+        buy_cost = (
+            self.venue.buy_cost(order_shares, order_amount_quote / order_shares)
+            if self.venue is not None
+            else order_amount_quote
+        )
         if (
             signal.signal_type == SignalType.BUY
-            and order_amount_quote > portfolio_state.cash_balances[0].available
+            and buy_cost > portfolio_state.cash_balances[0].available
         ):
             logger.warning(
                 f"Order for {signal.instrument_id} rejected. "
-                f"Cost ${order_amount_quote:.2f} exceeds available "
+                f"Cost ${buy_cost:.2f} exceeds available "
                 f"balance ${portfolio_state.cash_balances[0].available:.2f}."
             )
             return False

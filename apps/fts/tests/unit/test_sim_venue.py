@@ -11,6 +11,7 @@ from quant_core.enums import (
     OrderSide,
     OrderStatus,
     OrderType,
+    SignalType,
 )
 from quant_core.fills import FlatPriceSlip, FractionOfValueCommission
 from quant_core.models import Instrument, TradFiDetails
@@ -21,11 +22,17 @@ from trading_bot.core.schemas import (
     IngestionEngineOutput,
     MarketData,
     OrderRequest,
+    TradeSignal,
 )
-from trading_bot.execution.build import build_venue, venue_record
+from trading_bot.execution.abc import BaseExecutionHandler
+from trading_bot.execution.build import build_venue
 from trading_bot.execution.engine import ExecutionEngine
 from trading_bot.execution.spec import SimVenueSpec
+from trading_bot.risk_management.manager import RiskManager
 from trading_bot.risk_management.portfolio import Portfolio
+from trading_bot.risk_management.sizing.fixed_percentage import (
+    FixedPercentageSizer,
+)
 from trading_bot.runs import SqlRunRecorder
 
 # tests/unit/test_sim_venue.py
@@ -98,11 +105,22 @@ def test_delay_must_be_at_least_one_bar():
         )
 
 
-class FakeBroker:
+class FakeBroker(BaseExecutionHandler):
     """A plugin venue for the test below."""
+
+    market_name = "fake"
 
     def __init__(self, api_key):
         self.api_key = api_key
+
+    def execute_order(self, order):
+        raise NotImplementedError
+
+    def cancel_order(self, order_id):
+        raise NotImplementedError
+
+    def get_order_status(self, order_id):
+        raise NotImplementedError
 
 
 def test_a_plugin_venue_is_loaded_and_its_params_stay_off_the_card():
@@ -117,8 +135,9 @@ def test_a_plugin_venue_is_loaded_and_its_params_stay_off_the_card():
             "params": {"api_key": "secret"},
         },
     )
-    assert build_venue(task.venue).api_key == "secret"
-    assert venue_record(task.venue) == {
+    broker = build_venue(task.venue)
+    assert broker.api_key == "secret"
+    assert broker.venue_record() == {
         "kind": "plugin",
         "class_path": "tests.unit.test_sim_venue.FakeBroker",
     }
@@ -225,3 +244,40 @@ def test_execution_engine_integration():
 
     # check_order_status should be called for the open order
     engine.check_order_status.assert_called_once_with(order_id, db_mock)
+
+
+def test_a_buy_must_afford_its_slippage_and_commission():
+    """All-in sizing passes on the order's value alone; with the venue's costs
+    it would overdraw cash, so the risk check rejects it."""
+    sim = venue(slippage=0.001, commission=0.001)
+    assert sim.buy_cost(10.0, 100.0) == pytest.approx(
+        10.0 * 100.1 + 0.001 * 10.0 * 100.1
+    )
+    market = {"GGAL": tick(0, 100.0, 100.0).market_data[0]}
+    signal = TradeSignal(
+        instrument_id="GGAL",
+        strategy_name="s",
+        signal_type=SignalType.BUY,
+        confidence=1.0,
+    )
+
+    def all_in(venue_):
+        return RiskManager(
+            portfolio=Portfolio(initial_balance=10000.0),
+            sizer=FixedPercentageSizer(default_percentage=1.0),
+            max_allocation_per_market=1.0,
+            venue=venue_,
+        )
+
+    assert all_in(venue()).process_signal(signal, market) is not None
+    assert all_in(sim).process_signal(signal, market) is None
+
+
+def test_an_open_buy_holds_its_costs():
+    portfolio = Portfolio(initial_balance=10000.0)
+    sim = venue(slippage=0.001, commission=0.001)
+    portfolio.add_open_order("o1", order(), reserve=sim.buy_cost(10.0, 100.0))
+    state = portfolio.get_state({})
+    assert state.cash_balances[0].available == pytest.approx(
+        10000.0 - sim.buy_cost(10.0, 100.0)
+    )

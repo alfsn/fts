@@ -16,7 +16,7 @@ from trading_bot.core.loop import (
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.data_ingestion.engine import DataIngestionEngine
 from trading_bot.deployment import DeploymentError, GitCodeVersion, deployment_ids
-from trading_bot.execution.build import build_venue, venue_record
+from trading_bot.execution.build import build_venue
 from trading_bot.execution.engine import ExecutionEngine
 from trading_bot.monitoring.logger import setup_logging
 from trading_bot.monitoring.prediction_logger import DatabasePredictionLogger
@@ -133,6 +133,7 @@ def main() -> None:
         risk_manager = RiskManager(
             portfolio=portfolio,
             sizer=sizing_strategy,
+            venue=execution_handler,
         )
 
         # 6a. Instantiate the Configured Loop Driver (its kind names the run)
@@ -190,7 +191,7 @@ def main() -> None:
                 strategy_line_id=ids.strategy_line_id,
                 commit=ids.code.commit,
                 dirty=ids.code.dirty,
-                venue=venue_record(task_config.venue),
+                venue=execution_handler.venue_record(),
             ),
         )
         recorder.add_segment(

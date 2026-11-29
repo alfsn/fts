@@ -61,12 +61,14 @@ def run_model_backtest(
             if ds:
                 test_dataset_sha = ds.hash
 
+        # The simulated venue, from the spec's fill rules (M4)
+        handler = build_venue(venue)
         run_id = generate_backtest_run_id(
             model_id=model_entry.model_id,
             test_dataset_sha=test_dataset_sha,
             # Fill rules are part of the run: two sweeps that differ only in
             # execution must not share (and overwrite) a run_id.
-            params={**backtest_params, "venue": venue.model_dump(mode="json")},
+            params={**backtest_params, "venue": handler.venue_record()},
         )
 
         # Build Strategy Components
@@ -124,10 +126,7 @@ def run_model_backtest(
         sizer = FixedPercentageSizer(
             default_percentage=backtest_params.get("position_size_pct", 0.10)
         )
-        risk_manager = RiskManager(portfolio=portfolio, sizer=sizer)
-
-        # The simulated venue, from the spec's fill rules (M4)
-        handler = build_venue(venue)
+        risk_manager = RiskManager(portfolio=portfolio, sizer=sizer, venue=handler)
         # BacktestEngine.run rebinds both to the run's recorder
         recorder = SqlRunRecorder(run_id=run_id, kind="backtest")
         exec_engine = ExecutionEngine(

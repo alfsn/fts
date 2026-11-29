@@ -44,6 +44,21 @@ class BaseExecutionHandler(ABC):
         """
         return False
 
+    def venue_record(self) -> dict:
+        """What the run card keeps of this venue (M4): a plugin's kind and
+        class path, never its params (a broker's would hold credentials). The
+        simulator overrides it with its full spec. The runner and
+        ``BacktestEngine`` both save this, and the run_id includes it."""
+        cls = type(self)
+        return {"kind": "plugin", "class_path": f"{cls.__module__}.{cls.__qualname__}"}
+
+    def buy_cost(self, quantity: float, price: float) -> float:
+        """The cash a buy of ``quantity`` at ``price`` needs, costs included.
+        The risk check and the cash held for an open buy both use it. A venue
+        that knows its slippage and commission overrides it; by default only
+        the order's value is known."""
+        return quantity * price
+
     @abstractmethod
     def execute_order(self, order: OrderRequest) -> ExecutionResult:
         """

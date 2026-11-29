@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from trading_bot.backtesting.abc import BaseBacktestDataReader
 from trading_bot.backtesting.engine import BacktestEngine
 from trading_bot.backtesting.results import BacktestResult
+from trading_bot.core.catalog_repository import _fill_rule
 from trading_bot.core.database import ResearchBase
 from trading_bot.core.performance import trade_win_rate
 from trading_bot.core.pipeline import TradingPipeline
@@ -211,6 +212,41 @@ def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
     assert [t.type for t in lines if t.type not in _TRADES] == [TransactionType.DEPOSIT]
     assert trade_win_rate(record.fills) == 0.0  # flat price, 2.00 of fees: a loss
     assert record.header.venue == spec.model_dump(mode="json")
+
+
+def _sim_spec(commission):
+    return SimVenueSpec(
+        kind="simulated",
+        delay_bars=1,
+        slippage=FlatPriceSlip(fraction=0.0),
+        commission=FractionOfValueCommission(fraction=commission),
+    )
+
+
+def test_runs_that_differ_only_in_costs_get_their_own_run_id_and_label(
+    sql_db_session: Session,
+):
+    """Same model and dataset, two commissions: two runs, not one overwritten,
+    and the catalog's fill-rule labels tell them apart."""
+    t0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    run_ids = []
+    for commission in (0.0, 0.001):
+        pipeline = _pipeline(Portfolio(initial_balance=10000.0), "AAPL")
+        pipeline.execution.handler = build_venue(_sim_spec(commission))
+        reader = DummyDataReader("AAPL", [create_mock_tick(t0, "AAPL", 100.0)])
+        reader.dataset_sha = "abcdef123456"
+        result = BacktestEngine(
+            pipeline=pipeline,
+            data_reader=reader,
+            db=sql_db_session,
+            instrument_id="AAPL",
+            model_id="model_1234",
+        ).run()
+        run_ids.append(result.run_id)
+    assert run_ids[0] != run_ids[1]
+
+    labels = {_fill_rule(_sim_spec(c).model_dump(mode="json")) for c in (0.0, 0.001)}
+    assert len(labels) == 2
 
 
 def test_backtest_result_metrics_calculation():
