@@ -1,4 +1,5 @@
 import argparse
+import sys
 
 from trading_bot.core.database import SessionLocal
 from trading_bot.core.repository import ModelRepository
@@ -23,7 +24,7 @@ def main():
     if not model:
         print(f"Error: Model with model_id '{args.model_id}' not found.")
         db.close()
-        return
+        sys.exit(1)
 
     print(f"Found candidate model:")
     print(f"  Model ID:    {model.model_id}")
@@ -50,6 +51,8 @@ def main():
         except Exception as e:
             db.rollback()  # Decoupled rollback managed at caller level
             print(f"Error promoting model: {e}")
+            db.close()
+            sys.exit(1)
     else:
         print("Promotion cancelled.")
 

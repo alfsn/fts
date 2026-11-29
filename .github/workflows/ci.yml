@@ -38,3 +38,6 @@ jobs:
 
       - name: Run Shared Package Tests
         run: uv run pytest packages/ -v
+
+      - name: Run Workbench Tests
+        run: uv run pytest apps/workbench/tests/ -v

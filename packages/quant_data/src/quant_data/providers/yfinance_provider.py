@@ -98,20 +98,25 @@ class YFinanceMarketDataProvider(BaseMarketDataProvider, CorporateActionProvider
     def _split_actions(self, symbol: str) -> list[CorporateAction]:
         if symbol not in self._splits:
             splits = _rate_limited(lambda: self._ticker(symbol).splits)
-            self._splits[symbol] = [
-                CorporateAction(
-                    instrument_id=symbol,
-                    action_type=CorporateActionType.SPLIT,
-                    ex_date=ex.to_pydatetime(),
-                    ratio=float(ratio),
-                )
-                for ex, ratio in zip(_utc_midnight(splits.index), splits.to_numpy())
-            ]
+            if splits is None or len(splits) == 0:
+                self._splits[symbol] = []
+            else:
+                self._splits[symbol] = [
+                    CorporateAction(
+                        instrument_id=symbol,
+                        action_type=CorporateActionType.SPLIT,
+                        ex_date=ex.to_pydatetime(),
+                        ratio=float(ratio),
+                    )
+                    for ex, ratio in zip(_utc_midnight(splits.index), splits.to_numpy())
+                ]
         return self._splits[symbol]
 
     def get_corporate_actions(self, instrument_id: str) -> Sequence[CorporateAction]:
         splits = self._split_actions(instrument_id)
         dividends = _rate_limited(lambda: self._ticker(instrument_id).dividends)
+        if dividends is None or len(dividends) == 0:
+            return splits
         raw = unadjust_dividends(dividends, splits)
         return splits + [
             CorporateAction(

@@ -29,28 +29,18 @@ class ONNXPredictor:
             custom_map = (
                 meta.custom_metadata_map if hasattr(meta, "custom_metadata_map") else {}
             )
-            try:
-                self.model_metadata = ONNXModelMetadata.from_custom_metadata(custom_map)
-                self.pipeline = None
-                if self.model_metadata and self.model_metadata.feature_pipeline:
-                    try:
-                        import json
+            self.model_metadata = ONNXModelMetadata.from_custom_metadata(custom_map)
+            self.pipeline = None
+            if self.model_metadata.feature_pipeline:
+                import json
 
-                        from trading_bot.core.transforms import BaseTransform
+                from trading_bot.core.transforms import BaseTransform
 
-                        pipeline_data = json.loads(self.model_metadata.feature_pipeline)
-                        self.pipeline = BaseTransform.from_dict(pipeline_data)
-                        logger.info(
-                            "Successfully deserialized FeaturePipeline from ONNX metadata."
-                        )
-                    except Exception as pe:
-                        logger.warning(f"Failed to deserialize FeaturePipeline: {pe}")
-            except Exception as e:
-                logger.warning(
-                    f"Could not parse ONNX model metadata for {model_path}: {e}"
+                pipeline_data = json.loads(self.model_metadata.feature_pipeline)
+                self.pipeline = BaseTransform.from_dict(pipeline_data)
+                logger.info(
+                    "Successfully deserialized FeaturePipeline from ONNX metadata."
                 )
-                self.model_metadata = None
-                self.pipeline = None
             logger.info(f"Loaded ONNX model from {model_path}")
         except Exception as e:
             logger.critical(f"Failed to load ONNX model from {model_path}: {e}")
@@ -107,7 +97,9 @@ class ONNXPredictor:
         If inputs is an ndarray, it's assumed to be the first input.
         """
         if self.session is None:
-            return np.array(0.0, dtype=np.float32)
+            raise RuntimeError(
+                f"ONNX inference session is not initialized for model {self.model_path}"
+            )
 
         try:
             # 1. Normalize input to Dict[str, ndarray]
@@ -138,4 +130,4 @@ class ONNXPredictor:
             return np.array(outputs[0], dtype=np.float32)
         except Exception as e:
             logger.error(f"Inference error with model {self.model_path}: {e}")
-            return np.array(0.0, dtype=np.float32)
+            raise
