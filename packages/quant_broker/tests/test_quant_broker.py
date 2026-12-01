@@ -58,7 +58,12 @@ class FakeIB:
 
     def placeOrder(self, contract, order):
         self.placed.append((contract, order))
-        trade = NS(order=order, orderStatus=NS(status="Submitted"), fills=[])
+        trade = NS(
+            contract=contract,
+            order=order,
+            orderStatus=NS(status="Submitted", filled=0.0),
+            fills=[],
+        )
         self._trades.append(trade)
         return trade
 
@@ -67,6 +72,10 @@ class FakeIB:
 
     def trades(self):
         return self._trades
+
+    def openTrades(self):
+        done = {"Filled", "Cancelled", "ApiCancelled", "Inactive"}
+        return [t for t in self._trades if t.orderStatus.status not in done]
 
     def sleep(self, seconds=0):
         pass
@@ -90,9 +99,15 @@ def a_fill(shares, price, commission=1.0, exec_id="e1", currency="USD", at=T0):
     )
 
 
-def a_trade(status, fills=(), order_type="MKT"):
+def a_trade(status, fills=(), order_type="MKT", filled=None, total=None):
+    """IBKR's view of an order; by default its status counts every fill."""
+    traded = sum(f.execution.shares for f in fills)
     return NS(
-        order=NS(orderType=order_type), orderStatus=NS(status=status), fills=list(fills)
+        order=NS(
+            orderType=order_type, totalQuantity=traded if total is None else total
+        ),
+        orderStatus=NS(status=status, filled=traded if filled is None else filled),
+        fills=list(fills),
     )
 
 
@@ -253,9 +268,19 @@ def test_close_fill_sends_on_close_orders():
     assert [o.orderType for _, o in ib.placed] == ["LOC", "MOC"]
 
 
-def test_paper_is_the_account_id():
+def test_only_a_paper_account_can_trade():
     assert venue(FakeIB(accounts=["DU1"])).is_paper
-    assert not venue(FakeIB(accounts=["U1"])).is_paper
+    with pytest.raises(ValueError, match="paper"):
+        venue(FakeIB(accounts=["U1"]))
+
+
+def test_open_sells_count_against_the_position():
+    ib = FakeIB(positions=[NS(contract=stock("AAPL"), position=10.0, avgCost=1.0)])
+    v = venue(ib)
+    sell = order(side=OrderSide.SELL, quantity=10, purpose=OrderPurpose.EXIT)
+    assert v.execute_order(sell).status == OrderStatus.OPEN
+    assert v.execute_order(sell).status == OrderStatus.REJECTED
+    assert len(ib.placed) == 1
 
 
 def test_the_fill_must_be_the_next_auction():
@@ -305,6 +330,18 @@ def test_a_fill_waits_for_its_commission():
         result_of("x", a_trade("Filled", [late]), Currency.USD).status
         == OrderStatus.OPEN
     )
+
+
+@pytest.mark.parametrize(
+    "status,filled,total", [("Filled", 0.0, 100), ("Cancelled", 100.0, 150)]
+)
+def test_final_waits_for_every_fill_ibkr_counted(status, filled, total):
+    got = result_of(
+        "x",
+        a_trade(status, [a_fill(60, 10.0)], filled=filled, total=total),
+        Currency.USD,
+    )
+    assert got.status == OrderStatus.OPEN
 
 
 def test_filled_books_what_traded_with_real_fees_and_time():

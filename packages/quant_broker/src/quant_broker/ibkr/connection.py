@@ -26,8 +26,9 @@ class IBKRConnection(BaseModel):
 
 
 def connect(conn: IBKRConnection, readonly: bool) -> IB:
-    """A connected ``IB``. ``readonly`` asks IBKR to refuse every order on
-    this connection."""
+    """A connected ``IB``. ``readonly`` only tells ib_async not to fetch open
+    and completed orders when it connects; it does not make IBKR refuse
+    orders. Only TWS/IB Gateway's "Read-Only API" setting does that."""
     ib = IB()
     ib.connect(
         conn.host,

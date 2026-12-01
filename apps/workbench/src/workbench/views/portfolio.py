@@ -14,10 +14,24 @@ from workbench import state
 ARGS_KEY = "portfolio_args"
 
 
-@st.cache_data(show_spinner="Valuing the ledger (fills the price cache on first run)…")
 def _review(account, ledger, cache, benchmark, risk_free, withholding, start, end):
+    """Reads the account and ledger on every Run (a broker's holdings change,
+    a file can be edited), and values them through the cache below."""
+    portfolio = review.load_portfolio(account, ledger)
+    # The read's timestamp changes on every read; what is held is the key.
+    held = portfolio.model_dump_json(exclude={"timestamp"})
+    return _valued(
+        held, portfolio, cache, benchmark, risk_free, withholding, start, end
+    )
+
+
+@st.cache_data(show_spinner="Valuing the ledger (fills the price cache on first run)…")
+def _valued(held, _portfolio, cache, benchmark, risk_free, withholding, start, end):
+    """``held`` (the portfolio as JSON) stands in for ``_portfolio`` in the
+    cache key; Streamlit doesn't hash ``_``-prefixed arguments. The same
+    holdings and ledger are valued once."""
     result = review.prepare_review(
-        review.load_portfolio(account, ledger),
+        _portfolio,
         cache or None,
         benchmark_symbol=benchmark or None,
         risk_free_rate=risk_free,

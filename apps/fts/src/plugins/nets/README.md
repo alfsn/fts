@@ -167,6 +167,7 @@ venue:
   fill: {field: open, offset: 1}  # the model's target must start at this price point
   slippage: {kind: flat, fraction: 0.001}
   commission: {kind: fraction_of_value, fraction: 0.001}
+  order: {entry: {kind: market}, exit: {kind: market}}  # order styles (M5)
 ```
 
 A full task (loop driver, data reader) is `apps/fts/nets_task.yaml`.

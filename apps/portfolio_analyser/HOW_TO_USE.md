@@ -145,7 +145,7 @@ cash_balances:
 ```
 - `instrument_id` is the broker's name for the holding; `provider_symbol` is the market-data symbol when it differs (YPF in ARS trades as `YPFD.BA`).
 - `current_price` may be present but is ignored: positions are valued at the cached market close (section 1). FX comes from the market too (the CCL rate for ARS), never typed by hand.
-- `base_currency` is the reporting currency (`USD` or `ARS`) for `analyze`; `client-review` uses the ledger's.
+- `base_currency` is the reporting currency (`USD` or `ARS`) when no ledger is given. With `--ledger` (always for `client-review`), the ledger's `base_currency` is used instead.
 - Unknown fields are rejected, so a ledger's `transactions:` can't slip into an account file.
 
 ### An IBKR account, read live (`kind: ibkr`)
@@ -161,7 +161,7 @@ client_id: 2      # each connected program needs its own
 uv run portfolio-analyser analyze --account examples/ibkr_paper_account.yaml
 ```
 - TWS or IB Gateway must be running and logged in, with the API enabled (TWS: *Configure → API → Settings*). The API has no password: the TWS login is the authentication, so the file holds no secret. A copy that names your account id belongs in `private/`.
-- The connection is **read-only**: IBKR refuses any order on it.
+- The analyser only reads: it never sends an order. IBKR itself refuses orders only when *Read-Only API* is ticked in TWS (*Configure → API → Settings*), and that blocks every program on that TWS, fts included.
 - Only **long stocks and ETFs** can be valued. Options, futures, bonds, FX and short positions stop the report with a list of them (valuing them as shares would be wrong).
 - Holdings are valued at the cached market close, like a YAML account, never at IBKR's live price.
 - IBKR symbols with a space (`BRK B`) don't match Yahoo's (`BRK-B`): use a YAML account for those.

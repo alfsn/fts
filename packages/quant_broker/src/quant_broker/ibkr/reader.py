@@ -16,8 +16,8 @@ _TOTAL_ROW = "BASE"
 
 
 class IBKRAccountReader(AccountReader):
-    """Connects read-only (IBKR refuses orders on that connection), reads,
-    disconnects. ``current_price`` is left empty: the analyser values every
+    """Connects, reads, disconnects; it never sends an order. The connection
+    is not read-only at IBKR (see ``connect``). ``current_price`` is left empty: the analyser values every
     holding at its own as-of close, never at IBKR's live mark."""
 
     def __init__(

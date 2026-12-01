@@ -162,9 +162,23 @@ def _pipeline(portfolio, instrument_id, strategy_name="test_strat"):
     pipeline.portfolio = portfolio
     pipeline.strategy = MagicMock(strategies=[strategy])
     pipeline.prediction_logger = MagicMock()
-    pipeline.execution = MagicMock()
+    pipeline.execution = MagicMock(handler=build_venue(_sim_spec(0.0)))
     pipeline.instrument_id = instrument_id
     return pipeline
+
+
+def test_a_backtest_refuses_a_venue_other_than_the_simulator(
+    sql_db_session: Session,
+):
+    pipeline = _pipeline(Portfolio(initial_balance=10000.0), "AAPL")
+    pipeline.execution.handler = MagicMock()
+    engine = BacktestEngine(
+        pipeline=pipeline,
+        data_reader=DummyDataReader("AAPL", []),
+        db=sql_db_session,
+    )
+    with pytest.raises(TypeError, match="SimVenue"):
+        engine.run(run_id="refused")
 
 
 def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(

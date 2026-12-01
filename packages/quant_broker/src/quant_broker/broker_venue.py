@@ -1,6 +1,7 @@
 """What every broker venue does the same way (M5), so a broker only
-translates: whole shares, no accidental shorts, the order style from the
-policy, our own order id and the fee estimate for ``buy_cost``."""
+translates: paper accounts only, whole shares, no accidental shorts, the
+order style from the policy, our own order id and the fee estimate for
+``buy_cost``."""
 
 import logging
 import math
@@ -45,6 +46,12 @@ class BrokerVenue(Venue):
         self._commission = commission
         self._currency = currency
         self._local: Dict[str, ExecutionResult] = {}
+        # Real money is not enabled yet (M5): refuse before any order is sent.
+        if not self.is_paper:
+            raise ValueError(
+                f"{self.market_name}: the account is not a paper account. "
+                "Only paper accounts may trade for now."
+            )
         for style in (order.entry, order.exit):
             if not self.supports(style, fill):
                 raise ValueError(
@@ -66,12 +73,16 @@ class BrokerVenue(Venue):
         if shares < 1:
             return self._reject(order_id, f"{order.quantity} is less than one share")
         if order.side == OrderSide.SELL:
+            # Sells still working (an on-open order waits for the auction)
+            # already spend the position.
             held = self._held(order.instrument_id)
-            if shares > held + _SHARE_EPS:
+            selling = self._selling(order.instrument_id)
+            if shares > held - selling + _SHARE_EPS:
                 return self._reject(
                     order_id,
                     f"selling {shares} {order.instrument_id} but the account "
-                    f"holds {held}: that would open a short",
+                    f"holds {held}, {selling} of it already in open sells: "
+                    "that would open a short",
                 )
         style = self._order.style(order.purpose)
         limit = (
@@ -115,6 +126,11 @@ class BrokerVenue(Venue):
     @abstractmethod
     def _held(self, instrument_id: str) -> float:
         """The account's signed position in ``instrument_id`` now."""
+
+    @abstractmethod
+    def _selling(self, instrument_id: str) -> float:
+        """Shares of ``instrument_id`` in this account's sell orders still
+        working at the broker (not yet filled)."""
 
     @abstractmethod
     def _submit(

@@ -19,7 +19,7 @@ from quant_core.models import ExecutionResult, OrderRequest
 from quant_core.orders import LimitOrder, OrderPolicy
 from quant_core.price_points import PricePoint
 
-from ..broker_venue import BrokerVenue, Style
+from ..broker_venue import _SHARE_EPS, BrokerVenue, Style
 from .connection import IBKRConnection, account_id, connect
 
 # ib_async's OrderStatus.DoneStates: IBKR never changes these orders again.
@@ -89,6 +89,17 @@ class IBKRVenue(BrokerVenue):
             if p.contract.symbol == instrument_id
             and p.contract.secType == "STK"
             and p.contract.currency == self._spec.currency.value
+        )
+
+    def _selling(self, instrument_id: str) -> float:
+        return sum(
+            float(t.order.totalQuantity) - float(t.orderStatus.filled)
+            for t in self._ib.openTrades()
+            if t.order.action == "SELL"
+            and t.order.account == self._account
+            and t.contract.symbol == instrument_id
+            and t.contract.secType == "STK"
+            and t.contract.currency == self._spec.currency.value
         )
 
     def _submit(
@@ -163,9 +174,11 @@ def result_of(order_id: str, trade, currency: Currency) -> ExecutionResult:
     """IBKR's view of an order as an ``ExecutionResult``.
 
     Working, even partly filled → OPEN. Final with fills → FILLED for the
-    shares that traded (fills are the truth), but only once every fill has
-    its commission report (IBKR sends it separately, sometimes later). Final
-    with none → CANCELLED, or REJECTED for an order IBKR made inactive."""
+    shares that traded (fills are the truth), but only once every fill IBKR
+    counts in the status has arrived, each with its commission report: the
+    status, the executions and the commission reports are separate messages
+    in no fixed order. Final with none → CANCELLED, or REJECTED for an order
+    IBKR made inactive."""
     status = trade.orderStatus.status
     order_type = (
         OrderType.LIMIT if trade.order.orderType in _LIMIT_TYPES else OrderType.MARKET
@@ -186,6 +199,11 @@ def result_of(order_id: str, trade, currency: Currency) -> ExecutionResult:
 
     if status not in _DONE:
         return result(OrderStatus.OPEN)
+    expected = float(trade.orderStatus.filled)
+    if status == "Filled":
+        expected = max(expected, float(trade.order.totalQuantity))
+    if shares + _SHARE_EPS < expected:
+        return result(OrderStatus.OPEN)  # a fill hasn't arrived yet
     if shares > 0:
         if not all(f.commissionReport.execId for f in fills):
             return result(OrderStatus.OPEN)
@@ -202,8 +220,6 @@ def result_of(order_id: str, trade, currency: Currency) -> ExecutionResult:
         fees = sum(f.commissionReport.commission for f in fills)
         last = max(f.execution.time for f in fills)
         return result(OrderStatus.FILLED, shares, price, fees, last)
-    if status == "Filled":
-        return result(OrderStatus.OPEN)  # the fills haven't arrived yet
     if status == "Inactive":
         return result(OrderStatus.REJECTED)
     return result(OrderStatus.CANCELLED)
