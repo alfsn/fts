@@ -41,6 +41,7 @@ def test_threshold_selectors():
             close=100,
             volume=1,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=100,
         ),
@@ -52,6 +53,7 @@ def test_threshold_selectors():
             close=100,
             volume=1,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=100,
         ),
@@ -77,6 +79,7 @@ def test_pytorch_trainers(tmp_path):
             close=100 + i * 0.1,
             volume=100,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=100,
         )
@@ -136,6 +139,7 @@ def test_pytorch_trainers_validation_and_early_stopping(tmp_path):
             close=100 + i * 0.1,
             volume=100,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=100,
         )
@@ -176,6 +180,7 @@ def test_sklearn_trainers(tmp_path):
             close=100 + i * 0.1,
             volume=100,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=100,
         )
@@ -253,6 +258,7 @@ def test_onnx_predictor_shaping():
         "train_end_date": "2026-02-01T00:00:00+00:00",
         "lookback_period": "10",
         "target": TargetSpec.fill_to_fill(1).model_dump_json(),
+        "interval": "1d",
         "val_ratio": "0.2",
     }
     mock_session.run.return_value = [np.array([[0.01]], dtype=np.float32)]
@@ -302,6 +308,7 @@ def test_multidimensional_training(tmp_path):
             close=100 + i * 0.1,
             volume=100 + i,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=100,
         )
@@ -397,6 +404,7 @@ def test_confidence_sizer_zero_size():
             close=100.0,
             volume=1.0,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=100.0,
         )
@@ -455,6 +463,7 @@ def test_calculate_atr_pct_with_gaps():
             close=100,
             volume=1,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=100,
         ),
@@ -470,6 +479,7 @@ def test_calculate_atr_pct_with_gaps():
             close=108,
             volume=1,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=108,
         ),
@@ -513,6 +523,7 @@ def test_trainers_with_multi_step_horizon(tmp_path):
             close=100 + i * 0.1,
             volume=100,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=100,
         )
@@ -582,6 +593,7 @@ def test_onnx_metadata_serialization_and_guardrails(tmp_path):
             close=101.0 + i,
             volume=1000.0,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=100000.0,
         )
@@ -782,6 +794,7 @@ def test_trained_model_reports_its_ic_to_the_registry():
             close=c,
             volume=100,
             bar_type=BarType.TIME,
+            interval="1d",
             ticks_count=1,
             dollar_volume=100,
         )
@@ -935,6 +948,7 @@ def test_onnx_predictor_fails_loud_on_bad_metadata_and_inference_errors():
         "train_end_date": "2026-02-01T00:00:00+00:00",
         "lookback_period": "10",
         "target": TargetSpec.fill_to_fill(1).model_dump_json(),
+        "interval": "1d",
         "val_ratio": "0.2",
         "feature_pipeline": "{not valid json",
     }
@@ -953,6 +967,7 @@ def test_onnx_predictor_fails_loud_on_bad_metadata_and_inference_errors():
         "train_end_date": "2026-02-01T00:00:00+00:00",
         "lookback_period": "10",
         "target": TargetSpec.fill_to_fill(1).model_dump_json(),
+        "interval": "1d",
         "val_ratio": "0.2",
     }
     failing_session.run.side_effect = RuntimeError("shape mismatch")
@@ -978,6 +993,7 @@ def test_pytorch_trainer_refuses_to_export_untrained_weights(monkeypatch):
                 close=100.0 + i * 0.1,
                 volume=100.0,
                 bar_type=BarType.TIME,
+                interval="1d",
                 ticks_count=1,
                 dollar_volume=100.0,
             )
