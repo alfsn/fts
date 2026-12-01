@@ -71,6 +71,12 @@ class NetsStrategy(BaseStrategy):
         metadata = getattr(self.predictor, "model_metadata", None)
         return metadata.target if metadata else None
 
+    @property
+    def interval(self):
+        """The model's bar size, from its file (F1)."""
+        metadata = getattr(self.predictor, "model_metadata", None)
+        return metadata.interval if metadata else None
+
     def evaluate(
         self, data: IngestionEngineOutput, db: Optional[object] = None
     ) -> Sequence[TradeSignal]:

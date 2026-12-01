@@ -3,11 +3,12 @@
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, ClassVar, Dict, FrozenSet, Optional
 
 from quant_broker.interfaces import Venue
 from quant_core.enums import OrderSide
 from quant_core.models import BarData
+from quant_core.price_points import FillEvent, PricePoint
 
 from ..core.enums import OrderStatus
 from ..core.schemas import ExecutionResult, IngestionEngineOutput, OrderRequest
@@ -18,7 +19,8 @@ logger = logging.getLogger(__name__)
 
 class SimVenue(Venue):
     """A simulated venue: an order queued on bar n fills in full at the price
-    point ``fill`` (bar n + ``fill.offset``, its open or close), made worse by
+    point ``fill`` (bar n + ``fill.offset``, its open or close; the run's
+    fill, ``trading_bot.modeling.targets.RunFill``), made worse by
     the slippage, and pays the commission (``ExecutionResult.fees``). An
     order whose style (``spec.order``, by its purpose) doesn't fill at that
     slipped price, a limit gapped past, is CANCELLED with nothing filled, as
@@ -28,11 +30,17 @@ class SimVenue(Venue):
     interval; a bar without one is refused when it arrives, before any order
     it could fill.
 
+    A bar counts once: a heartbeat that brings the same bar again moves
+    nothing (F1), so a live run can't fill at a bar it has already seen.
+
     It holds no cash or positions: the Portfolio is the only book. Make one
     with ``trading_bot.execution.build.build_venue``."""
 
-    def __init__(self, spec: SimVenueSpec) -> None:
+    fill_events: ClassVar[FrozenSet[FillEvent]] = frozenset(FillEvent)
+
+    def __init__(self, spec: SimVenueSpec, fill: PricePoint) -> None:
         self._spec = spec
+        self._fill = fill
         self._market_tick_counts: Dict[str, int] = {}
         self._latest_bars: Dict[str, BarData] = {}
         self._pending_orders: Dict[str, Dict[str, Any]] = {}
@@ -44,8 +52,9 @@ class SimVenue(Venue):
         return self._spec
 
     @property
-    def fill(self):
-        return self._spec.fill
+    def fill(self) -> PricePoint:
+        """Where its orders fill: the run's fill."""
+        return self._fill
 
     @property
     def market_name(self) -> str:
@@ -66,7 +75,7 @@ class SimVenue(Venue):
         """Queues the order to fill ``fill.offset`` bars from now."""
         order_id = f"sim-{uuid.uuid4().hex[:8]}"
         current_tick = self._market_tick_counts.get(order.instrument_id, 0)
-        target_tick = current_tick + self._spec.fill.offset
+        target_tick = current_tick + self._fill.offset
         self._pending_orders[order_id] = {
             "order": order,
             "execution_tick_index": target_tick,
@@ -118,12 +127,16 @@ class SimVenue(Venue):
     def on_tick(
         self, ingestion_output: IngestionEngineOutput, db: Optional[Any] = None
     ) -> None:
-        """Advances each market by one bar and fills the orders now due."""
+        """Advances each market with a new bar by one bar and fills the
+        orders now due. A bar no newer than the last one moves nothing."""
         for market_data in ingestion_output.market_data:
             if market_data.recent_bars:
                 instrument_id = market_data.instrument_id
                 bar = market_data.recent_bars[-1]
-                if self._spec.fill.field == "close" and not bar.interval:
+                last = self._latest_bars.get(instrument_id)
+                if last is not None and bar.timestamp <= last.timestamp:
+                    continue
+                if self._fill.field == "close" and not bar.interval:
                     raise ValueError(
                         f"A close fill needs bars with an interval to know when "
                         f"they end; {instrument_id}'s bar at {bar.timestamp} has "
@@ -150,7 +163,7 @@ class SimVenue(Venue):
                 )
                 continue
 
-            fill = self._spec.fill
+            fill = self._fill
             base_price = getattr(bar, fill.field)
             price = self._spec.slippage.apply(order.side, base_price)
             style = self._spec.order.style(order.purpose)

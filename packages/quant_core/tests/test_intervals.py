@@ -70,3 +70,42 @@ def test_the_gap_comparison_has_one_home():
         if "tests" not in p.parts and pattern.search(p.read_text())
     ]
     assert hits == ["packages/quant_core/src/quant_core/intervals.py"]
+
+
+def _bar(stamp, interval):
+    from quant_core.enums import BarType
+    from quant_core.models import BarData
+
+    return BarData(
+        timestamp=stamp,
+        open=1,
+        high=1,
+        low=1,
+        close=1,
+        volume=1,
+        ticks_count=1,
+        dollar_volume=1,
+        bar_type=BarType.TIME,
+        interval=interval,
+    )
+
+
+def test_a_bar_is_closed_after_its_session_day_or_its_end():
+    from datetime import datetime, timezone
+
+    from quant_core.intervals import bar_closed
+
+    utc = timezone.utc
+    # A daily NYSE bar (stamped 14:30 UTC) is still trading at 20:00 and
+    # final from the next midnight, before the next open auction.
+    daily = _bar(datetime(2026, 12, 1, 14, 30, tzinfo=utc), "1d")
+    assert not bar_closed(daily, datetime(2026, 12, 1, 20, 0, tzinfo=utc))
+    assert bar_closed(daily, datetime(2026, 12, 2, 0, 0, tzinfo=utc))
+    # A weekly bar stamped Monday closes after its Sunday, not a week later.
+    weekly = _bar(datetime(2026, 11, 30, 14, 30, tzinfo=utc), "1wk")
+    assert not bar_closed(weekly, datetime(2026, 12, 6, 23, 0, tzinfo=utc))
+    assert bar_closed(weekly, datetime(2026, 12, 7, 0, 0, tzinfo=utc))
+    # A 1-minute bar at its end (naive stamps are UTC).
+    minute = _bar(datetime(2026, 12, 1, 15, 0), "1m")
+    assert not bar_closed(minute, datetime(2026, 12, 1, 15, 0, 59, tzinfo=utc))
+    assert bar_closed(minute, datetime(2026, 12, 1, 15, 1, tzinfo=utc))

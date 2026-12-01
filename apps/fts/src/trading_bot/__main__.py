@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
+from quant_core.intervals import interval_to_timedelta
 from quant_core.models import MarketDataRequest
 from trading_bot.config import PluginLoader, TaskConfig, settings
 from trading_bot.core.database import SessionLocal, init_db, init_market_cache
@@ -16,9 +17,9 @@ from trading_bot.core.loop import (
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.data_ingestion.engine import DataIngestionEngine
 from trading_bot.deployment import DeploymentError, GitCodeVersion, deployment_ids
-from trading_bot.execution.build import build_venue, venue_record
+from trading_bot.execution.build import build_venue, fill_override, venue_record
 from trading_bot.execution.engine import ExecutionEngine
-from trading_bot.modeling.targets import TargetMismatchError, check_run_targets
+from trading_bot.modeling.targets import RunFillError, resolve_run_fill
 from trading_bot.monitoring.logger import setup_logging
 from trading_bot.monitoring.prediction_logger import DatabasePredictionLogger
 from trading_bot.risk_management.manager import RiskManager
@@ -114,9 +115,21 @@ def main() -> None:
 
         sizing_strategy = PluginLoader.instantiate(task_config.sizing_strategy)
 
-        # The simulator from its fill rules, a broker (connects now, so a bad
-        # port fails before anything is saved), or a handler by class path
-        execution_handler = build_venue(task_config.venue)
+        # The fill comes from the model (F1): its target entry and bar size.
+        # Then the simulator from its fill rules, a broker (connects now, so a
+        # bad port fails before anything is saved), or a handler by class
+        # path; a venue that can't trade the fill's event is refused first.
+        try:
+            run_fill = resolve_run_fill(
+                strategies,
+                override=fill_override(task_config.venue),
+                interval=task_config.interval,
+            )
+            execution_handler = build_venue(task_config.venue, run_fill)
+        except RunFillError as e:
+            logger.critical(f"CRITICAL CONFIG ERROR: {e}")
+            sys.exit(1)
+        bar = interval_to_timedelta(run_fill.interval)
         venue_name = getattr(
             task_config.venue, "class_path", execution_handler.market_name
         )
@@ -127,7 +140,7 @@ def main() -> None:
             market_provider=market_provider,
             external_providers=external_providers,
             subscriptions=[
-                MarketDataRequest(instrument_id=m, interval="1m")
+                MarketDataRequest(instrument_id=m, interval=run_fill.interval)
                 for m in task_config.market_ids
             ],
         )
@@ -161,7 +174,25 @@ def main() -> None:
             )
             sys.exit(1)
 
+        # Live polls bars of the model's size; a heartbeat slower than a bar
+        # would skip bars the backtest trades
+        if isinstance(loop_driver, RealTimePollingLoop) and (
+            loop_driver.interval > bar.total_seconds()
+        ):
+            logger.critical(
+                f"CRITICAL CONFIG ERROR: the heartbeat ({loop_driver.interval}s) is "
+                f"longer than the model's {run_fill.interval} bar: live would skip bars."
+            )
+            sys.exit(1)
+
         if isinstance(loop_driver, HistoricalReplayLoop):
+            reader_interval = getattr(loop_driver.data_reader, "interval", None)
+            if reader_interval and interval_to_timedelta(reader_interval) != bar:
+                logger.critical(
+                    f"CRITICAL CONFIG ERROR: the backtest reads {reader_interval} "
+                    f"bars, but the model trades {run_fill.interval} bars."
+                )
+                sys.exit(1)
             if execution_handler and not getattr(
                 execution_handler, "is_simulated", False
             ):
@@ -171,18 +202,6 @@ def main() -> None:
                     f"Running a backtest with a live execution handler is blocked to prevent accidental trades."
                 )
                 sys.exit(1)
-
-        # The model must learn what its trades capture (T1): refuse a target
-        # that doesn't start at the venue's fill unless the YAML allows it
-        try:
-            target_check = check_run_targets(
-                strategies,
-                execution_handler.fill,
-                task_config.allow_target_mismatch,
-            )
-        except TargetMismatchError as e:
-            logger.critical(f"CRITICAL CONFIG ERROR: {e}")
-            sys.exit(1)
 
         # Uncommitted code can't be traced back to a commit: never trade it
         if ids.code.dirty and not getattr(execution_handler, "is_simulated", False):
@@ -215,8 +234,8 @@ def main() -> None:
                 strategy_line_id=ids.strategy_line_id,
                 commit=ids.code.commit,
                 dirty=ids.code.dirty,
-                venue=venue_record(task_config.venue),
-                target_check=target_check,
+                venue=venue_record(task_config.venue, run_fill),
+                target_check=run_fill.record(),
             ),
         )
         recorder.add_segment(

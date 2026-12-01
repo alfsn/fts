@@ -16,6 +16,7 @@ from quant_broker.ibkr.reader import IBKRAccountReader
 from quant_broker.ibkr.venue import IBKRVenue, IBKRVenueSpec
 from quant_core.enums import OrderPurpose, OrderSide, OrderStatus
 from quant_core.models import OrderRequest
+from quant_core.price_points import FillEvent
 
 PORT = os.environ.get("IBKR_PAPER_PORT")
 pytestmark = pytest.mark.skipif(not PORT, reason="set IBKR_PAPER_PORT to run")
@@ -34,12 +35,12 @@ def test_place_and_cancel_an_auction_limit(field):
         kind="ibkr",
         port=int(PORT),
         client_id=92,
-        fill={"field": field, "offset": 1},
         order={"entry": {"kind": "limit", "collar": 0.01}, "exit": {"kind": "market"}},
         commission={"kind": "fraction_of_value", "fraction": 0.0},
         currency="USD",
     )
-    venue = IBKRVenue.connect(spec)
+    event = FillEvent.OPEN_AUCTION if field == "open" else FillEvent.CLOSE_AUCTION
+    venue = IBKRVenue.connect(spec, event)
     try:
         assert venue.is_paper, "not a paper account (id should start with D)"
         sent = venue.execute_order(

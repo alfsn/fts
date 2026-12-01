@@ -3,9 +3,10 @@
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Mapping
+from typing import ClassVar, FrozenSet, Mapping
 
 from quant_broker.interfaces import Venue
+from quant_core.price_points import FillEvent
 
 from ...core.enums import OrderStatus
 from ...core.schemas import ExecutionResult, OrderRequest
@@ -17,7 +18,10 @@ class PolymarketHandler(Venue):
     """
     A concrete mock implementation of Venue.
     Simulates placing, canceling, and checking order statuses on Polymarket.
+    An order fills at once, at its price: the next trade.
     """
+
+    fill_events: ClassVar[FrozenSet[FillEvent]] = frozenset({FillEvent.NEXT_TRADE})
 
     @property
     def market_name(self) -> str:

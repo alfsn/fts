@@ -9,7 +9,7 @@ strategies:
       predictor:
         class_path: "trading_bot.modeling.inference.ONNXPredictor"
         params:
-          model_path: "models/registry/2f0ef321ee03.onnx"
+          model_path: "models/registry/555a4cfdd5b8.onnx"
       output_selector:
         class_path: "nets.output_selectors.SimpleThresholdClassifier"
         params:
@@ -23,12 +23,15 @@ sizing_strategy:
 #   venue: {kind: plugin, class_path: "...", params: {...}}
 # an IBKR paper account (M5; TWS running with the API enabled, live runs only)
 #   venue: {kind: ibkr, port: 7497, client_id: 1, currency: USD,
-#           fill: {field: open, offset: 1}, order: {...}, commission: {...}}
+#           order: {...}, commission: {...}}
+# No venue states a fill (F1): orders fill at the model's target entry, on the
+# model's bar size (a daily open is the open auction, an intraday open the
+# next trade). A venue that can't trade that is refused.
 venue:
   kind: simulated
-  # A signal on bar t fills at bar t+1's open (the default if left out). The
-  # model's target must start there: {close, 1} needs a model trained on it.
-  fill: {field: open, offset: 1}  # field open or close, offset >= 1
+  # A what-if run on the simulator only: fill elsewhere than the model's entry
+  # (recorded on the run card as the fill's source).
+  # fill_override: {field: close, offset: 1}  # field open or close, offset >= 1
   slippage:
     kind: flat
     fraction: 0.0               # against the trader on both sides (0.001 = 0.1%)
@@ -55,6 +58,6 @@ loop_driver:
       class_path: "trading_bot.backtesting.readers.SQLBacktestDataReader"
       params:
         instrument_id: "BTC/USDT"
-        interval: "30m"  # the model's training interval; required
+        interval: "30m"  # the model's bar size (its file records it); checked
         warmup_bars: 20
         lookback_limit: 100

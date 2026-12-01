@@ -1,23 +1,22 @@
 """Orders on IBKR (M5), via ``ib_async``. The order checks live in
 ``BrokerVenue``; this module only translates.
 
-A fill at the open is an on-open order (``tif=OPG``), at the close an
-on-close order (``MOC``/``LOC``): both trade in the exchange auction, which
-prints the official open or close that daily vendor bars record, so live fills
-match the backtest's ``fill`` price point. Our order id travels in
-``Order.orderRef``."""
+The fill event (F1) picks the order: the open auction is an on-open order
+(``tif=OPG``) and the close auction an on-close order (``MOC``/``LOC``), both
+trading at the official open or close that daily vendor bars record; the next
+trade (an intraday model) is a day order (``MKT``/``LMT``, ``tif=DAY``). Our
+order id travels in ``Order.orderRef``."""
 
 import math
 from datetime import datetime, timezone
-from typing import Callable, Optional
+from typing import Callable, ClassVar, FrozenSet, Optional
 
 from ib_async import Order, Stock
-from pydantic import field_validator
 from quant_core.enums import Currency, OrderSide, OrderStatus, OrderType
 from quant_core.fills import CommissionModel
 from quant_core.models import ExecutionResult, OrderRequest
 from quant_core.orders import LimitOrder, OrderPolicy
-from quant_core.price_points import PricePoint
+from quant_core.price_points import FillEvent
 
 from ..broker_venue import _SHARE_EPS, BrokerVenue, Style
 from .connection import IBKRConnection, account_id, connect
@@ -31,34 +30,26 @@ _TICK = 0.01
 
 class IBKRVenueSpec(IBKRConnection):
     """``venue: {kind: ibkr, ...}`` in an fts task: the connection, plus the
-    fill (the open or close of the next bar), the order styles, a commission
-    estimate for ``buy_cost`` and the one currency the venue trades in."""
+    order styles, a commission estimate for ``buy_cost`` and the one currency
+    the venue trades in. No fill: it comes from the model (F1)."""
 
-    fill: PricePoint
     order: OrderPolicy
     commission: CommissionModel
     currency: Currency
 
-    @field_validator("fill")
-    @classmethod
-    def _an_auction(cls, fill: PricePoint) -> PricePoint:
-        if fill.field not in ("open", "close") or fill.offset != 1:
-            raise ValueError(
-                "IBKR fills in the next bar's open or close auction: "
-                f"{{field: open|close, offset: 1}}, not {fill.label}."
-            )
-        return fill
-
 
 class IBKRVenue(BrokerVenue):
-    """Make one with ``IBKRVenue.connect(spec)``; tests pass a fake ``ib``."""
+    """Make one with ``IBKRVenue.connect(spec, event)``; tests pass a fake
+    ``ib``."""
 
-    def __init__(self, spec: IBKRVenueSpec, ib) -> None:
+    fill_events: ClassVar[FrozenSet[FillEvent]] = frozenset(FillEvent)
+
+    def __init__(self, spec: IBKRVenueSpec, ib, event: FillEvent) -> None:
         self._ib = ib
         self._spec = spec
         self._account = account_id(ib, spec)
         super().__init__(
-            fill=spec.fill,
+            event=event,
             order=spec.order,
             commission=spec.commission,
             currency=spec.currency,
@@ -66,9 +57,12 @@ class IBKRVenue(BrokerVenue):
 
     @classmethod
     def connect(
-        cls, spec: IBKRVenueSpec, open_ib: Callable[..., object] = connect
+        cls,
+        spec: IBKRVenueSpec,
+        event: FillEvent,
+        open_ib: Callable[..., object] = connect,
     ) -> "IBKRVenue":
-        return cls(spec, open_ib(spec, readonly=False))
+        return cls(spec, open_ib(spec, readonly=False), event)
 
     @property
     def market_name(self) -> str:
@@ -78,9 +72,6 @@ class IBKRVenue(BrokerVenue):
     def is_paper(self) -> bool:
         # IBKR paper account ids start with D (DU… for an individual).
         return self._account.startswith("D")
-
-    def supports(self, style: Style, fill: PricePoint) -> bool:
-        return fill.field in ("open", "close")
 
     def _held(self, instrument_id: str) -> float:
         return sum(
@@ -116,7 +107,7 @@ class IBKRVenue(BrokerVenue):
             raise ValueError(f"IBKR doesn't know {order.instrument_id} as one stock.")
         self._ib.placeOrder(
             contract,
-            ib_order(order_id, order.side, shares, self._fill, limit, self._account),
+            ib_order(order_id, order.side, shares, self.event, limit, self._account),
         )
 
     def _trade(self, order_id: str):
@@ -137,16 +128,19 @@ def ib_order(
     order_id: str,
     side: OrderSide,
     shares: int,
-    fill: PricePoint,
+    event: FillEvent,
     limit: Optional[float],
     account: str,
 ) -> Order:
-    """The auction order for ``fill``: on-open (``tif=OPG``) or on-close."""
+    """The order for ``event``: on-open (``tif=OPG``), on-close
+    (``MOC``/``LOC``) or a day order for the next trade."""
     action = "BUY" if side == OrderSide.BUY else "SELL"
-    if fill.field == "open":
+    if event == FillEvent.OPEN_AUCTION:
         order_type, tif = ("LMT" if limit is not None else "MKT"), "OPG"
-    else:
+    elif event == FillEvent.CLOSE_AUCTION:
         order_type, tif = ("LOC" if limit is not None else "MOC"), "DAY"
+    else:
+        order_type, tif = ("LMT" if limit is not None else "MKT"), "DAY"
     order = Order(
         action=action,
         totalQuantity=shares,

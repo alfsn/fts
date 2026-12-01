@@ -19,7 +19,7 @@ from quant_broker.ibkr.venue import (
 )
 from quant_core.enums import Currency, OrderPurpose, OrderSide, OrderStatus
 from quant_core.models import OrderRequest
-from quant_core.price_points import PricePoint
+from quant_core.price_points import FillEvent
 
 T0 = datetime(2026, 11, 30, 14, 30, tzinfo=timezone.utc)
 
@@ -120,7 +120,6 @@ def order(side=OrderSide.BUY, quantity=3.7, price=100.0, purpose=OrderPurpose.EN
 VENUE = {
     "kind": "ibkr",
     "client_id": 1,
-    "fill": {"field": "open", "offset": 1},
     "order": {"entry": {"kind": "limit", "collar": 0.02}, "exit": {"kind": "market"}},
     "commission": {
         "kind": "per_share",
@@ -132,9 +131,9 @@ VENUE = {
 }
 
 
-def venue(ib, **changes):
+def venue(ib, event=FillEvent.OPEN_AUCTION, **changes):
     spec = IBKRVenueSpec.model_validate({**VENUE, **changes})
-    return IBKRVenue.connect(spec, opener(ib))
+    return IBKRVenue.connect(spec, event, opener(ib))
 
 
 # --- YAML files ---------------------------------------------------------------
@@ -262,7 +261,7 @@ def test_less_than_a_share_and_shorts_are_rejected_without_calling_ibkr():
 
 def test_close_fill_sends_on_close_orders():
     ib = FakeIB(positions=[NS(contract=stock("AAPL"), position=5.0, avgCost=1.0)])
-    v = venue(ib, fill={"field": "close", "offset": 1})
+    v = venue(ib, FillEvent.CLOSE_AUCTION)
     v.execute_order(order())
     v.execute_order(order(side=OrderSide.SELL, quantity=5, purpose=OrderPurpose.EXIT))
     assert [o.orderType for _, o in ib.placed] == ["LOC", "MOC"]
@@ -283,9 +282,10 @@ def test_open_sells_count_against_the_position():
     assert len(ib.placed) == 1
 
 
-def test_the_fill_must_be_the_next_auction():
-    with pytest.raises(ValueError, match="auction"):
-        IBKRVenueSpec.model_validate({**VENUE, "fill": {"field": "open", "offset": 2}})
+def test_a_venue_yaml_states_no_fill():
+    # F1: the fill comes from the model; an old YAML's `fill:` is an error.
+    with pytest.raises(ValueError, match="fill"):
+        IBKRVenueSpec.model_validate({**VENUE, "fill": {"field": "open", "offset": 1}})
 
 
 def test_unknown_order_and_cancel():
@@ -308,10 +308,16 @@ def test_limits_round_inside_the_collar():
 
 
 def test_ib_order_market_on_open():
-    sent = ib_order(
-        "fts-1", OrderSide.BUY, 2, PricePoint(field="open", offset=1), None, "DU1"
-    )
+    sent = ib_order("fts-1", OrderSide.BUY, 2, FillEvent.OPEN_AUCTION, None, "DU1")
     assert (sent.orderType, sent.tif) == ("MKT", "OPG")
+
+
+def test_ib_order_next_trade_is_a_day_order():
+    # F1: an intraday model trades at the next trade, not an auction.
+    market = ib_order("fts-1", OrderSide.BUY, 2, FillEvent.NEXT_TRADE, None, "DU1")
+    limit = ib_order("fts-1", OrderSide.BUY, 2, FillEvent.NEXT_TRADE, 10.0, "DU1")
+    assert (market.orderType, market.tif) == ("MKT", "DAY")
+    assert (limit.orderType, limit.tif, limit.lmtPrice) == ("LMT", "DAY", 10.0)
 
 
 # --- Status mapping ------------------------------------------------------------------

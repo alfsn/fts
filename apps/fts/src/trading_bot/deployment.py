@@ -4,7 +4,8 @@ What a strategy version is (M3). The only module that computes the IDs
 (text test in ``tests/unit/test_deployment_rules.py``).
 
 - ``strategy_line_id`` = hash of the settings that decide the trades
-  (strategies without their model files, sizing, instruments).
+  (strategies without their model files, sizing, instruments, and the
+  task's ``interval`` when no model sets the bar size).
 - ``deployment_id`` = hash of the line, the model files' bytes and the code
   (git commit, plus the uncommitted edits when the tree is dirty; the task
   YAML itself is not an edit).
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import Any, List, Optional, Protocol, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
+from quant_core.intervals import interval_to_timedelta
 
 from .config import TaskConfig
 from .core.loader import PluginLoader
@@ -190,6 +192,10 @@ def deployment_ids(task: TaskConfig, code: CodeVersionSource) -> DeploymentIds:
     line_cfg = {f: _split_models(raw[f], model_paths) for f in _LINE_FIELDS}
     line_cfg["market_ids"] = sorted(line_cfg["market_ids"])
     model_ids = tuple(sorted({_model_id(p) for p in model_paths}))
+    if not model_paths and task.interval is not None:
+        # A run without a model trades the task's bar size; a model's bar size
+        # is in its file's bytes. As a duration, so '1d' and '1D' are one line.
+        line_cfg["interval"] = interval_to_timedelta(task.interval).total_seconds()
     if len(model_ids) > 1:
         # Known limit: the IDs keep the set of models, not which strategy
         # loaded which, so swapping two model files keeps the same deployment.

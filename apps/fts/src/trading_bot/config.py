@@ -47,14 +47,15 @@ class TaskConfig(BaseModel):
     sizing_strategy: ComponentConfig
     venue: VenueSpec = Field(
         ...,
-        description="Where orders go: `kind: simulated` (fill rules) or "
-        "`kind: plugin` (a handler by class path)",
+        description="Where orders go: `kind: simulated` (fill rules), a "
+        "broker's kind (`ibkr`) or `kind: plugin` (a handler by class path). "
+        "No fill: it comes from the model (F1)",
     )
     market_ids: List[str]
-    allow_target_mismatch: bool = Field(
-        default=False,
-        description="Run even when the model's target does not start at the "
-        "venue's fill (T1, a deliberate venue test); recorded on the run card",
+    interval: Optional[str] = Field(
+        default=None,
+        description="The bar size of a run without a model (F1); a run with a "
+        "model takes the model's, and this must match it if given",
     )
     extra_models: List[str] = Field(
         default_factory=list, description="Plugin DB models to register"

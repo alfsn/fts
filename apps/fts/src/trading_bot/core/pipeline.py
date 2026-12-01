@@ -52,9 +52,14 @@ class TradingPipeline:
         ingestion_output: Optional[IngestionEngineOutput] = None,
         *,
         raise_on_error: Optional[bool] = None,
+        trade: bool = True,
     ) -> None:
         """
         Executes one complete pass of the trading bot pipeline.
+
+        A heartbeat is not a bar (F1): order status is checked on every
+        call, and each strategy runs only on bars it hasn't handled
+        (``StrategyEngine``). In a replay every bar is new.
 
         1. Fetches all market and external data.
         2. Feeds data to the Strategy Engine to generate raw trading signals.
@@ -63,6 +68,8 @@ class TradingPipeline:
 
         :param db: The optional SQLAlchemy database session.
         :param ingestion_output: Optional pre-fetched or simulated ingestion data.
+        :param trade: False records the bars as handled and checks orders,
+            but runs no strategy (a live loop's first heartbeat after a restart).
         """
         logger.debug("--- Starting pipeline tick ---")
         strict = self.raise_on_error if raise_on_error is None else raise_on_error
@@ -70,15 +77,18 @@ class TradingPipeline:
             # Step 1: Ingest Data
             if ingestion_output is None:
                 ingestion_output = self.ingestion.fetch_all_data()
-            if not ingestion_output.market_data:
-                logger.debug("No active market data received this tick.")
-                return
 
-            # Advance execution engine state for the new tick
+            # Advance execution engine state and check open orders, every heartbeat
             if db is not None:
                 self.execution.on_tick(ingestion_output, db)
 
-            # Step 2: Generate Strategy Signals
+            if not trade:
+                self.strategy.skip_tick(ingestion_output)
+                return
+
+            # Step 2: Generate Strategy Signals. A bar counts as handled once a
+            # strategy has turned it into signals, before any order goes out,
+            # so a failed send is never resent.
             signals = self.strategy.process_data_tick(
                 ingestion_output, raise_on_error=strict
             )

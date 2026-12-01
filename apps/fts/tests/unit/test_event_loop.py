@@ -24,8 +24,10 @@ def test_real_time_polling_loop_limit(mock_pipeline):
     # Start loop
     loop_driver.start(pipeline=mock_pipeline)
 
-    # Assertions: Pipeline was triggered exactly twice
-    assert mock_pipeline.execute_single_tick.call_count == 2
+    # Assertions: Pipeline was triggered exactly twice; the first heartbeat
+    # after a (re)start records bars without trading (F1)
+    calls = mock_pipeline.execute_single_tick.call_args_list
+    assert [c.kwargs["trade"] for c in calls] == [False, True]
 
 
 def test_historical_replay_loop(mock_pipeline):

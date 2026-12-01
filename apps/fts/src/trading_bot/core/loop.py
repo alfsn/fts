@@ -77,7 +77,9 @@ class RealTimePollingLoop(BaseEventLoop):
             while self._running:
                 logger.debug(f"Executing polling tick {tick_count + 1}...")
                 start_time = time.time()
-                pipeline.execute_single_tick(db)
+                # A restart's first heartbeat only records the newest bar, so a
+                # restart can't send an order for a bar already traded (F1)
+                pipeline.execute_single_tick(db, trade=tick_count > 0)
                 tick_count += 1
 
                 if self.max_ticks is not None and tick_count >= self.max_ticks:

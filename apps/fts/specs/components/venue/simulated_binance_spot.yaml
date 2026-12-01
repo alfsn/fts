@@ -2,7 +2,8 @@
 # Where orders go (trading_bot.execution.spec.SimVenueSpec, M4)
 venue:
   kind: simulated               # backtests and sweeps only accept the simulator
-  fill: {field: open, offset: 1}  # a signal on bar t fills at bar t+1's open (T1)
+  # No fill: it is the model's target entry (F1). A what-if run sets
+  # fill_override: {field: open|close, offset: 1+}, recorded on the run card.
   slippage:
     kind: flat
     fraction: 0.001             # 0.1% against the trader on both sides

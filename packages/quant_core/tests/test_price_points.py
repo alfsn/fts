@@ -161,3 +161,22 @@ def test_a_missing_price_gives_nan_never_a_filled_value():
     y = target_returns(prices, TargetSpec.fill_to_fill(1))
     assert np.isnan(y.iloc[0]) and np.isnan(y.iloc[1])
     assert not np.isnan(y.iloc[2])
+
+
+def test_a_fill_event_needs_the_bar_size():
+    from quant_core.price_points import FillEvent, fill_event
+
+    open1, close1 = PricePoint(field="open", offset=1), PricePoint(
+        field="close", offset=1
+    )
+    assert fill_event(open1, "1d") == FillEvent.OPEN_AUCTION
+    assert fill_event(close1, "1D") == FillEvent.CLOSE_AUCTION
+    assert fill_event(open1, "1m") == FillEvent.NEXT_TRADE
+    assert fill_event(open1, "30m") == FillEvent.NEXT_TRADE
+    for point, interval in [
+        (close1, "1m"),  # an intraday close: no event before S1
+        (open1, "1wk"),
+        (PricePoint(field="open", offset=2), "1d"),
+    ]:
+        with pytest.raises(ValueError):
+            fill_event(point, interval)
