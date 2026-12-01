@@ -14,11 +14,12 @@ Shared by fts's venue and trainers, and later by the analyser's what-if (A1).
 
 import math
 from datetime import datetime, timedelta
+from enum import Enum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .intervals import bar_end
+from .intervals import bar_end, interval_to_timedelta
 from .models import BarData
 
 PriceField = Literal["open", "high", "low", "close"]
@@ -124,3 +125,38 @@ class TargetSpec(BaseModel):
             entry=PricePoint(field="open", offset=1),
             exit=PricePoint(field="open", offset=1 + horizon),
         )
+
+
+class FillEvent(str, Enum):
+    """When an order sent at the signal can trade (F1-D5): what a venue can
+    do, whatever the bar size. A broker lists the ones it supports."""
+
+    OPEN_AUCTION = "open_auction"
+    CLOSE_AUCTION = "close_auction"
+    NEXT_TRADE = "next_trade"
+
+
+def fill_event(point: PricePoint, interval: str) -> FillEvent:
+    """The event that trades at ``point`` for a model of ``interval`` bars;
+    raises with the reason when none does. An order goes out at the signal,
+    so it reaches only the next event (offset 1). A daily bar's open and
+    close are the exchange's auctions; a shorter bar's open is the next
+    trade. An intraday close or a weekly bar has no event until the session
+    calendar (S1)."""
+    if point.offset != 1:
+        raise ValueError(
+            f"No order sent at the signal fills at {point.label}: it reaches "
+            "only the next event (offset 1)."
+        )
+    length = interval_to_timedelta(interval)
+    day = timedelta(days=1)
+    if length == day and point.field == "open":
+        return FillEvent.OPEN_AUCTION
+    if length == day and point.field == "close":
+        return FillEvent.CLOSE_AUCTION
+    if length < day and point.field == "open":
+        return FillEvent.NEXT_TRADE
+    raise ValueError(
+        f"No order fills at the {point.label} of {interval} bars: only a daily "
+        "open or close (the auctions) or an intraday open (the next trade)."
+    )
