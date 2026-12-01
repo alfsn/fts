@@ -38,6 +38,7 @@ dev = [
 [tool.importlinter]
 root_packages = [
     "quant_core",
+    "quant_broker",
     "quant_data",
     "quant_ui",
     "portfolio_analyser",
@@ -51,7 +52,7 @@ include_external_packages = true
 [[tool.importlinter.contracts]]
 name = "Shared packages never import an app"
 type = "forbidden"
-source_modules = ["quant_core", "quant_data", "quant_ui"]
+source_modules = ["quant_core", "quant_data", "quant_ui", "quant_broker"]
 forbidden_modules = [
     "trading_bot",
     "plugins",
@@ -141,6 +142,7 @@ source_modules = [
     "quant_core",
     "quant_data",
     "quant_ui",
+    "quant_broker",
     "portfolio_analyser",
     "trading_bot",
     "nets",
@@ -179,19 +181,52 @@ forbidden_modules = ["quant_data.providers", "yfinance", "ccxt"]
 name = "quant_core imports no other workspace package"
 type = "forbidden"
 source_modules = ["quant_core"]
-forbidden_modules = ["quant_data", "quant_ui"]
+forbidden_modules = ["quant_data", "quant_ui", "quant_broker"]
 
 [[tool.importlinter.contracts]]
 name = "quant_data builds on quant_core only"
 type = "forbidden"
 source_modules = ["quant_data"]
-forbidden_modules = ["quant_ui"]
+forbidden_modules = ["quant_ui", "quant_broker"]
 
 [[tool.importlinter.contracts]]
 name = "quant_ui draws only: no data access"
 type = "forbidden"
 source_modules = ["quant_ui"]
-forbidden_modules = ["quant_data", "sqlalchemy", "yfinance", "ccxt"]
+forbidden_modules = ["quant_data", "quant_broker", "sqlalchemy", "yfinance", "ccxt"]
+
+[[tool.importlinter.contracts]]
+name = "quant_broker builds on quant_core only (M5)"
+type = "forbidden"
+source_modules = ["quant_broker"]
+forbidden_modules = ["quant_data", "quant_ui"]
+
+[[tool.importlinter.contracts]]
+name = "ib_async only in quant_broker.ibkr (M5)"
+type = "forbidden"
+source_modules = [
+    "quant_core",
+    "quant_data",
+    "quant_ui",
+    "quant_broker",
+    "portfolio_analyser",
+    "trading_bot",
+    "nets",
+    "argentina",
+    "workbench",
+]
+forbidden_modules = ["ib_async"]
+# IBKR's own subpackage is the one place that speaks ib_async.
+ignore_imports = ["quant_broker.ibkr.** -> ib_async"]
+# The apps (and quant_broker.build) reach IBKR through quant_broker.ibkr; the
+# rule is about each module's own imports.
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "The analyser reads accounts only: it never reaches the order side (M5)"
+type = "forbidden"
+source_modules = ["portfolio_analyser"]
+forbidden_modules = ["quant_broker.broker_venue", "quant_broker.ibkr.venue"]
 
 [tool.uv.sources]
 fts-plugin-nets = { workspace = true }

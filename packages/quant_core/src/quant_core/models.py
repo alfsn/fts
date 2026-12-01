@@ -10,6 +10,7 @@ from .enums import (
     CorporateActionType,
     Currency,
     Geography,
+    OrderPurpose,
     OrderSide,
     OrderStatus,
     OrderType,
@@ -102,6 +103,9 @@ class OrderRequest(BaseModel):
     price: float = Field(..., gt=0)
     order_type: OrderType = Field(OrderType.LIMIT)
     outcome: Optional[str] = None
+    # Entry or exit (M5): picks the venue's order style. Required, so an exit
+    # can never quietly get the entry's limit.
+    purpose: OrderPurpose
 
 
 # A listing is one instrument in one currency: YPF in ARS and YPF in USD are
@@ -168,6 +172,29 @@ class Portfolio(BaseModel):
             rate = fx_context.get_rate(cb.currency)
             val += cb.total * rate
         return val
+
+
+class Account(BaseModel):
+    """What an account holds right now (M5, ``AccountReader``): positions and
+    cash, no history."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    base_currency: Currency = Field(default=Currency.USD)
+    positions: List[Position] = Field(default_factory=list)
+    cash_balances: List[CashBalance] = Field(default_factory=list)
+
+
+class Ledger(BaseModel):
+    """What happened in an account (M5, ``LedgerReader``): its transactions.
+    ``benchmark`` is the comparison the ledger's owner chose, if any."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    base_currency: Currency = Field(default=Currency.USD)
+    transactions: List["Transaction"]
+    benchmark: Optional[Benchmark] = None
 
 
 # --- 3. Ledger & Operational Logs ---
@@ -557,3 +584,6 @@ class FoldICSummary(BaseModel):
     )
     ir: float = _nan("Mean / std of fold ICs (IC information ratio).")
     share_positive: float = _nan("Fraction of folds with a positive IC.")
+
+
+Ledger.model_rebuild()

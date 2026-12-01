@@ -5,12 +5,14 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from quant_broker.interfaces import Venue
 from sqlalchemy.orm import Session
 
 from ..backtesting.abc import BaseBacktestDataReader
 from ..core.loop import HistoricalReplayLoop
 from ..core.pipeline import TradingPipeline
-from ..execution.abc import BaseExecutionHandler
+from ..execution.build import venue_record
+from ..execution.sim_venue import SimVenue
 from ..modeling.targets import check_run_targets
 from ..runs import (
     EquityPoint,
@@ -66,9 +68,9 @@ class BacktestEngine:
         self.model_id = model_id
         self.allow_target_mismatch = allow_target_mismatch
 
-    def _venue(self) -> Optional[BaseExecutionHandler]:
+    def _venue(self) -> Optional[Venue]:
         venue = getattr(getattr(self.pipeline, "execution", None), "handler", None)
-        return venue if isinstance(venue, BaseExecutionHandler) else None
+        return venue if isinstance(venue, Venue) else None
 
     def _target_check(self) -> Optional[Dict[str, Any]]:
         """The model's target against the venue's fill (T1); raises
@@ -82,11 +84,11 @@ class BacktestEngine:
         )
 
     def _venue_record(self) -> Optional[Dict[str, Any]]:
-        """The venue for the run card, as the venue describes itself (M4)."""
-        execution = getattr(self.pipeline, "execution", None)
-        venue = getattr(execution, "handler", None)
-        if isinstance(venue, BaseExecutionHandler):
-            return venue.venue_record()
+        """The venue for the run card (M4): a backtest runs on the simulator,
+        whose spec is the record."""
+        venue = self._venue()
+        if isinstance(venue, SimVenue):
+            return venue_record(venue.spec)
         return None
 
     def run(

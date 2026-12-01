@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 import pytest
-from quant_core.enums import OrderSide, OrderStatus
+from quant_core.enums import OrderPurpose, OrderSide, OrderStatus
 from quant_core.models import ExecutionResult, OrderRequest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -129,7 +129,11 @@ def test_the_run_recorder_never_commits():
 
         recorder = SqlRunRecorder(run_id="test_run", kind="backtest")
         order = OrderRequest(
-            instrument_id="AAPL", side=OrderSide.BUY, quantity=10.0, price=150.0
+            instrument_id="AAPL",
+            side=OrderSide.BUY,
+            quantity=10.0,
+            price=150.0,
+            purpose=OrderPurpose.ENTRY,
         )
         result = ExecutionResult(
             order_id="o1",
@@ -320,3 +324,25 @@ def test_fts_refuses_a_cache_url_in_its_env_file(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match="Export it in the shell"):
         Settings()
+
+
+def test_brokers_live_in_quant_broker():
+    """M5: the fake connectors and the fts-only order interface are gone,
+    `--broker`/`--file` with them, and fts names a broker's module only where
+    its `venue:` kinds are listed and built."""
+    old = (
+        r"BrokerConnector|IBKRConnector|IOLConnector|InviuConnector"
+        r"|LocalYamlConnector|BaseExecutionHandler|providers\.brokers"
+    )
+    packages = REPO / "packages"
+    assert _source_hits(old, APP_SOURCES + (packages,)) == []
+    docs = [REPO / "apps", REPO / "docs" / "architecture", packages]
+    assert _source_hits(old + r"|--broker\b|--file\b", docs, glob="*.md") == []
+    readme = (REPO / "README.md").read_text()
+    assert re.search(old + r"|--broker\b|--file\b", readme) is None
+    execution = FTS / "src" / "trading_bot" / "execution"
+    allowed = {
+        str((execution / name).relative_to(REPO)) for name in ("spec.py", "build.py")
+    }
+    users = {hit.rsplit(":", 1)[0] for hit in _source_hits(r"quant_broker\.ibkr")}
+    assert users == allowed

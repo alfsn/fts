@@ -9,6 +9,7 @@ dependencies = [
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0", 
     "sqlalchemy>=2.0.44",
+    "quant-broker",
     "quant-data",
     "quant-core",
     "quant-ui",
@@ -29,6 +30,7 @@ package-dir = {"trading_bot" = "."}
 packages = ["trading_bot"]
 
 [tool.uv.sources]
+quant-broker = { workspace = true }
 quant-core = { workspace = true }
 quant-ui = { workspace = true }
 quant-data = { workspace = true }

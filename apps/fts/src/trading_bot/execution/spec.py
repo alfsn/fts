@@ -1,19 +1,24 @@
 # src/trading_bot/execution/spec.py
 """Where a run's orders go (M4): the ``venue:`` key of a task YAML. ``kind``
-picks the venue; ``trading_bot.execution.build.build_venue`` builds it."""
+picks the venue; ``trading_bot.execution.build.build_venue`` builds it. A
+broker's kind (``ibkr``) is its spec class in ``quant_broker`` (M5)."""
 
 from typing import Annotated, Any, Dict, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from quant_broker.ibkr.venue import IBKRVenueSpec
 from quant_core.fills import CommissionModel, SlippageModel
+from quant_core.orders import OrderPolicy
 from quant_core.price_points import PricePoint
 
 
 class SimVenueSpec(BaseModel):
     """The simulator. An order placed on bar t fills at the price point
     ``fill`` (``{field: open, offset: 1}``, the next bar's open, by default),
-    made worse by ``slippage``, and pays ``commission``. Every YAML states its
-    costs. Kept in full on the run card."""
+    made worse by ``slippage``, and pays ``commission``. ``order`` gives the
+    entry and exit styles (M5): a limit order whose slipped price is past its
+    limit doesn't fill, as at a broker. Every YAML states its costs and
+    order styles. Kept in full on the run card."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -21,6 +26,7 @@ class SimVenueSpec(BaseModel):
     fill: PricePoint = Field(default_factory=lambda: PricePoint(field="open", offset=1))
     slippage: SlippageModel
     commission: CommissionModel
+    order: OrderPolicy
 
     @field_validator("fill")
     @classmethod
@@ -56,4 +62,6 @@ class PluginVenueSpec(BaseModel):
         return class_path
 
 
-VenueSpec = Annotated[Union[SimVenueSpec, PluginVenueSpec], Field(discriminator="kind")]
+VenueSpec = Annotated[
+    Union[SimVenueSpec, PluginVenueSpec, IBKRVenueSpec], Field(discriminator="kind")
+]

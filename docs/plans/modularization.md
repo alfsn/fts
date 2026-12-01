@@ -800,6 +800,11 @@ Known limits (documented, not fixed):
 7. One currency per venue. IBKR symbols with a space (`BRK B`) won't match the vendor's (`BRK-B`): use a YAML.
 8. No broker history yet (IBKR's API keeps days, not years): `--ledger` is a YAML file, one source per review.
 
+**As built (2026-11-30).** IBKR's base currency is read from the `NetLiquidation` row's currency (to confirm in
+the paper smoke test, with the `DU` paper-id rule and on-close orders sent after the close). Limits are rounded to
+the cent inside the collar (a buy down, a sell up); sub-dollar stocks are not handled. Click 8.5 counts an explicit
+`default=None` as a value, so a required option must not set one (`--ledger` on `client-review`).
+
 **Tests.** `fills` for each style, both sides, and `limit_price`; entry vs exit style picked by `purpose`; `SimVenue` with a limit (gap past the collar → cancelled, inside →
 filled at the slipped price) and with `market` (unchanged results); the `BrokerVenue` checks on a fake broker
 (rounding, 1-share minimum, no short, unsupported style refused); IBKR `result_of` (working, partial then cancelled,
@@ -812,7 +817,9 @@ runner; `review.combine` (a quantity break stops it); the CLI and the Workbench 
 app" contract; `quant_broker` imports no workspace package but `quant_core`; `quant_core`/`quant_data`/`quant_ui`
 never import `quant_broker`; `ib_async` only in `quant_broker.ibkr` (every other root package and `quant_broker`'s
 other modules); `portfolio_analyser` never imports `quant_broker.interfaces.Venue`'s implementations
-(`quant_broker.broker_venue`, `quant_broker.ibkr.venue`). Text tests: no `BrokerConnector`, `IBKRConnector`,
+(`quant_broker.broker_venue`, `quant_broker.ibkr.venue`). As built: the last rule covers the analyser only, indirect
+imports included. The Workbench reaches fts's catalog, which reaches fts's `venue:` spec and so the IBKR venue spec;
+it still imports neither itself. Text tests: no `BrokerConnector`, `IBKRConnector`,
 `IOLConnector`, `InviuConnector`, `LocalYamlConnector`, `BaseExecutionHandler`, `providers.brokers`, `--broker` or
 `--file` in code or user docs; no `ibkr`/`ib_async` in `trading_bot` or `portfolio_analyser` except the spec unions; every venue YAML has an
 `order:` block (the existing spec test).

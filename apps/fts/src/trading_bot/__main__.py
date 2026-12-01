@@ -16,7 +16,7 @@ from trading_bot.core.loop import (
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.data_ingestion.engine import DataIngestionEngine
 from trading_bot.deployment import DeploymentError, GitCodeVersion, deployment_ids
-from trading_bot.execution.build import build_venue
+from trading_bot.execution.build import build_venue, venue_record
 from trading_bot.execution.engine import ExecutionEngine
 from trading_bot.modeling.targets import TargetMismatchError, check_run_targets
 from trading_bot.monitoring.logger import setup_logging
@@ -114,9 +114,12 @@ def main() -> None:
 
         sizing_strategy = PluginLoader.instantiate(task_config.sizing_strategy)
 
-        # The simulator from its fill rules, or a handler by class path (M4)
+        # The simulator from its fill rules, a broker (connects now, so a bad
+        # port fails before anything is saved), or a handler by class path
         execution_handler = build_venue(task_config.venue)
-        venue_name = getattr(task_config.venue, "class_path", "SimVenue")
+        venue_name = getattr(
+            task_config.venue, "class_path", execution_handler.market_name
+        )
 
         # 6. Bind into Core Orchestration Engines
 
@@ -189,6 +192,14 @@ def main() -> None:
             )
             sys.exit(1)
 
+        # Real money is not enabled yet (M5): a broker venue must be a paper account
+        if not execution_handler.is_simulated and not execution_handler.is_paper:
+            logger.critical(
+                f"CRITICAL CONFIG ERROR: venue '{venue_name}' is not a paper "
+                "account. Only simulated and paper venues may trade for now."
+            )
+            sys.exit(1)
+
         # One recorder per session: every order, fill and prediction carries its
         # run_id. The run points at the version; the version outlives the run.
         kind = loop_driver.run_kind
@@ -204,7 +215,7 @@ def main() -> None:
                 strategy_line_id=ids.strategy_line_id,
                 commit=ids.code.commit,
                 dirty=ids.code.dirty,
-                venue=execution_handler.venue_record(),
+                venue=venue_record(task_config.venue),
                 target_check=target_check,
             ),
         )

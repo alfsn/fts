@@ -10,8 +10,10 @@ A `uv` monorepo workspace containing two quantitative finance applications shari
 fts/
 ├── packages/
 │   ├── quant_core/              # Pure domain models, ledger replay, corporate-action & KPI math
-│   ├── quant_data/              # SQLAlchemy market-data cache, TieredDataProvider, broker loaders
+│   ├── quant_data/              # SQLAlchemy market-data cache, TieredDataProvider
+│   ├── quant_broker/            # Broker access: account & ledger readers, order venues (IBKR)
 │   └── quant_ui/                # Shared Plotly chart builders and themes
+├── private/                     # Your own files (client ledgers, account ids): git-ignored
 └── apps/
     ├── fts/                     # Event-driven ML trading bot, ONNX registry & backtester
     │   ├── src/trading_bot/     # Core engine (ingestion, strategy, risk, execution, backtesting, catalog)
@@ -43,7 +45,8 @@ docs/
 ### Shared Packages (`packages/`)
 
 * **`quant_core`**: Pure domain schemas (Pydantic), FIFO trade/ledger replay (`ledger.py`), split & total-return corporate-action adjustments, CCL FX extraction, returns/drawdown/ratio/benchmark math (`analytics/`), and unified KPI composition (`compute_performance_metrics`, `compute_benchmark_metrics`).
-* **`quant_data`**: SQLAlchemy cache (`markets`, `bar_data_logs`, `corporate_actions`) in one `market_cache.db` at the workspace root shared by both apps (`MARKET_CACHE_URL` to move it), `TieredDataProvider` with rate-limiting throttle and cache-integrity checks, Yahoo Finance & CCXT adapters, and broker connectors (`LocalYamlConnector` + mock `IBKR`, `Inviu`, `IOL`).
+* **`quant_data`**: SQLAlchemy cache (`markets`, `bar_data_logs`, `corporate_actions`) in one `market_cache.db` at the workspace root shared by both apps (`MARKET_CACHE_URL` to move it), `TieredDataProvider` with rate-limiting throttle and cache-integrity checks, Yahoo Finance & CCXT adapters.
+* **`quant_broker`**: the only code that talks to a broker. `AccountReader` (holdings now), `LedgerReader` (history) and `Venue` (orders); account and ledger files with a `kind:` (`yaml`, `ibkr`); IBKR via `ib_async` (read-only accounts, paper-only orders).
 * **`quant_ui`**: Reusable Plotly figures for performance curves, drawdowns, rolling volatility, benchmark regressions, and hyperparameter sweeps.
 
 ### `apps/fts` (Automated Trading & Research System)
@@ -90,11 +93,11 @@ uv sync --all-extras --dev --all-packages
 ```bash
 cd apps/portfolio_analyser
 
-# Value a portfolio at the latest market close
-uv run portfolio-analyser analyze --broker yaml --file portfolio.yaml
+# Value an account at the latest market close
+uv run portfolio-analyser analyze --account examples/demo_account.yaml
 
-# Generate an interactive HTML client review (requires a transactions ledger in YAML)
-uv run portfolio-analyser client-review --broker yaml --file portfolio.yaml
+# Generate an interactive HTML client review from an account and its ledger
+uv run portfolio-analyser client-review --account examples/demo_account.yaml --ledger examples/demo_ledger.yaml
 uv run portfolio-analyser what-if --spec examples/what_if.yaml   # hypothetical backtest of target weights
 ```
 

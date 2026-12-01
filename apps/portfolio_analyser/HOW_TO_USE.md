@@ -3,7 +3,7 @@
 The **Portfolio Analyser** is a standalone CLI tool for extracting your broker data, calculating your overall portfolio value (in a standardized base currency), and generating beautiful client-facing review dashboards.
 
 > [!IMPORTANT]
-> Run these commands from the `portfolio_analyser` app folder: `--file` defaults to `portfolio.yaml` there and the report is written to the current folder. (The market-data cache is the workspace's `market_cache.db`, shared with fts, wherever you run from.)
+> Run these commands from the `portfolio_analyser` app folder: the example paths below are relative to it and the report is written to the current folder. (The market-data cache is the workspace's `market_cache.db`, shared with fts, wherever you run from.)
 > ```bash
 > cd /home/alfred/github/fts/apps/portfolio_analyser
 > ```
@@ -12,26 +12,35 @@ The **Portfolio Analyser** is a standalone CLI tool for extracting your broker d
 
 ## 🚀 Running the Commands
 
+Every command reads two files, each with a `kind:` line (section 9):
+- an **account** (`--account`): what you hold now. A YAML file you type (`kind: yaml`), or a broker's settings, read live (`kind: ibkr`).
+- a **ledger** (`--ledger`): what happened (deposits, trades, dividends). A YAML file (`kind: yaml`).
+
+Your real files go in `private/` at the workspace root, which git ignores ([private/README.md](../../private/README.md)). The committed `examples/` are the starting points: copy one there and edit it.
+
 ### 1. Simple Value Analysis
-If you just want to ping your broker and calculate your total portfolio value:
+To value what an account holds today:
 ```bash
-uv run portfolio-analyser analyze --broker yaml --file portfolio.yaml
+uv run portfolio-analyser analyze --account examples/demo_account.yaml
 ```
-*(You can pass `--broker ibkr`, `--broker inviu`, `--broker iol` or `--broker yaml`; the first three are still mocks.)*
+Add `--ledger <file>` to also check the ledger against the holdings (as in section 2).
 
 Positions are valued at the **latest market close** on which every holding and the CCL rate have data (the date is printed). A `current_price` in the YAML is ignored. Market data is cached in `market_cache.db` at the workspace root (shared with fts) wherever you run the command from (`--db-url` or `MARKET_CACHE_URL` to change it).
 
 ### 2. Generate a Client Dashboard
-The review is built from a **transactions ledger**, replayed day by day and valued at market, so it needs a `transactions:` list in the YAML (see below):
+The review is built from a **transactions ledger**, replayed day by day and valued at market, so it needs both files:
 ```bash
-uv run portfolio-analyser client-review --broker yaml --file portfolio.yaml
+uv run portfolio-analyser client-review --account examples/demo_account.yaml --ledger examples/demo_ledger.yaml
 ```
-This will generate a file named `client_review_yaml.html` in your current folder. Just double-click the file to open it in your browser!
+This writes `client_review_<ledger file name>.html` (here `client_review_demo_ledger.html`) in your current folder. Double-click it to open it in your browser.
 
-Before anything is drawn the ledger is **reconciled** with the snapshot on the valuation date: a share-count difference stops the run (a trade or a split is missing), a cash difference is printed as a warning.
+Before anything is drawn the ledger is **reconciled** with the account's holdings on the valuation date: a share-count difference stops the run (a trade or a split is missing from the ledger), a cash difference is printed as a warning. With a live account (`kind: ibkr`), this checks a hand-typed ledger against what the broker really holds.
 
 ### 3. The transactions ledger
 ```yaml
+kind: yaml
+base_currency: USD                       # the report's currency
+benchmark: {symbol: SPY, currency: USD}  # optional (section 4)
 transactions:
   - {date: 2024-01-02, type: transfer_in, currency: USD, instrument_id: AAPL, quantity: 5}   # held before the ledger starts
   - {date: 2024-01-02, type: deposit,     currency: USD, amount: 10000}
@@ -49,10 +58,10 @@ transactions:
 ### 4. Benchmark, alpha and beta
 `client-review` compares the portfolio with a **total-return** benchmark (dividends reinvested) in the portfolio's base currency, on the days both have a price:
 ```bash
-uv run portfolio-analyser client-review --broker yaml --file portfolio.yaml \
+uv run portfolio-analyser client-review --account examples/demo_account.yaml --ledger examples/demo_ledger.yaml \
     --benchmark SPY --risk-free-rate 0.04 --dividend-withholding 0.30
 ```
-- `--benchmark` (USD listing; default: the YAML's `benchmark:` block, else `SPY`). A non-USD benchmark goes in the YAML: `benchmark: {symbol: "^MERV", currency: ARS}`.
+- `--benchmark` (USD listing; default: the ledger's `benchmark:` block, else `SPY`). A non-USD benchmark goes in the ledger: `benchmark: {symbol: "^MERV", currency: ARS}`.
 - `--risk-free-rate`: annual fraction. Without it, the daily 13-week US T-bill (`^IRX`) is used, for Sharpe and Sortino too. A portfolio whose base currency isn't USD must pass it.
 - `--dividend-withholding`: tax withheld on the benchmark's dividends (0.30 for a non-US holder of SPY). Default 0, labelled "gross dividends".
 
@@ -78,7 +87,7 @@ How to read it:
 ### 6. A date window
 `client-review` can report on one period instead of the whole ledger:
 ```bash
-uv run portfolio-analyser client-review --broker yaml --file examples/demo_ledger.yaml \
+uv run portfolio-analyser client-review --account examples/demo_account.yaml --ledger examples/demo_ledger.yaml \
     --start 2025-01-01 --end 2025-12-31
 ```
 - Returns start from the **last close before `--start`** (for 2025: the close of 2024-12-31), so the first day's move counts and back-to-back periods compound exactly to the longer one. Money deposited on that close is the starting capital.
@@ -87,11 +96,11 @@ uv run portfolio-analyser client-review --broker yaml --file examples/demo_ledge
 - A window reaching before the first ledger day or after the valuation date is trimmed to the ledger, with a warning. Fewer than two valued days is an error.
 - Reconciliation still checks the ledger against today's snapshot, whatever the window.
 
-### 7. The demo ledger
-`examples/demo_ledger.yaml` has real tickers and real closing prices, but the trades are **synthetic**, so its numbers are illustrative only. It has a USD sleeve (AAPL with dividends, a partial sell and a withdrawal) and an ARS sleeve (GGAL.BA, YPFD.BA held across YPFD's 10:1 split on 2026-08-03):
+### 7. The demo
+`examples/demo_account.yaml` and `examples/demo_ledger.yaml` have real tickers and real closing prices, but the trades are **synthetic**, so their numbers are illustrative only. There is a USD sleeve (AAPL with dividends, a partial sell and a withdrawal) and an ARS sleeve (GGAL.BA, YPFD.BA held across YPFD's 10:1 split on 2026-08-03). The ledger replays to the account's holdings:
 ```bash
-uv run portfolio-analyser analyze --broker yaml --file examples/demo_ledger.yaml
-uv run portfolio-analyser client-review --broker yaml --file examples/demo_ledger.yaml
+uv run portfolio-analyser analyze --account examples/demo_account.yaml --ledger examples/demo_ledger.yaml
+uv run portfolio-analyser client-review --account examples/demo_account.yaml --ledger examples/demo_ledger.yaml
 ```
 The first run downloads the prices from Yahoo into the cache.
 
@@ -121,11 +130,11 @@ The Workbench's **What-if** page runs the same spec.
 
 ---
 
-## 🛠️ How to Add a Portfolio (Without Real Broker Data)
+## 9. Account and ledger files
 
-The `ibkr`, `inviu` and `iol` connectors are still mocks. To analyse a real portfolio, write it as a YAML file and pass `--broker yaml --file <path>`; no code changes are needed. `portfolio.yaml` in this folder is a minimal example:
-
+### An account typed by hand (`kind: yaml`)
 ```yaml
+kind: yaml
 base_currency: USD
 positions:
   - {instrument_id: AAPL, currency: USD, quantity: 10, cost_basis: 150.0}
@@ -133,10 +142,27 @@ positions:
 cash_balances:
   - {currency: USD, total: 5000.0, available: 5000.0}
   - {currency: ARS, total: 250000.0, available: 250000.0}
-# optional
-transactions: []                      # the ledger (section 3); client-review needs it
-benchmark: {symbol: SPY, currency: USD}
 ```
 - `instrument_id` is the broker's name for the holding; `provider_symbol` is the market-data symbol when it differs (YPF in ARS trades as `YPFD.BA`).
 - `current_price` may be present but is ignored: positions are valued at the cached market close (section 1). FX comes from the market too (the CCL rate for ARS), never typed by hand.
-- `base_currency` is the reporting currency (`USD` or `ARS`).
+- `base_currency` is the reporting currency (`USD` or `ARS`) for `analyze`; `client-review` uses the ledger's.
+- Unknown fields are rejected, so a ledger's `transactions:` can't slip into an account file.
+
+### An IBKR account, read live (`kind: ibkr`)
+`examples/ibkr_paper_account.yaml`:
+```yaml
+kind: ibkr
+host: 127.0.0.1
+port: 7497        # TWS paper (7496 live; IB Gateway 4002 paper, 4001 live)
+client_id: 2      # each connected program needs its own
+# account: DU1234567   # only when the login manages several accounts
+```
+```bash
+uv run portfolio-analyser analyze --account examples/ibkr_paper_account.yaml
+```
+- TWS or IB Gateway must be running and logged in, with the API enabled (TWS: *Configure → API → Settings*). The API has no password: the TWS login is the authentication, so the file holds no secret. A copy that names your account id belongs in `private/`.
+- The connection is **read-only**: IBKR refuses any order on it.
+- Only **long stocks and ETFs** can be valued. Options, futures, bonds, FX and short positions stop the report with a list of them (valuing them as shares would be wrong).
+- Holdings are valued at the cached market close, like a YAML account, never at IBKR's live price.
+- IBKR symbols with a space (`BRK B`) don't match Yahoo's (`BRK-B`): use a YAML account for those.
+- IBKR's API only keeps days of trades, so the **history stays a YAML ledger**: `client-review --account <ibkr file> --ledger <your ledger>` checks your ledger against what IBKR holds.

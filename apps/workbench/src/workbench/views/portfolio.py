@@ -1,5 +1,6 @@
-"""Portfolio: the analyser's review of a YAML ledger, the same pipeline and
-charts as `portfolio-analyser client-review` (W2), over a date window."""
+"""Portfolio: the analyser's review of an account and its ledger, the same
+pipeline and charts as `portfolio-analyser client-review` (W2, M5), over a
+date window."""
 
 from dataclasses import asdict
 
@@ -14,9 +15,9 @@ ARGS_KEY = "portfolio_args"
 
 
 @st.cache_data(show_spinner="Valuing the ledger (fills the price cache on first run)…")
-def _review(path, cache, benchmark, risk_free, withholding, start, end):
+def _review(account, ledger, cache, benchmark, risk_free, withholding, start, end):
     result = review.prepare_review(
-        review.load_portfolio(path),
+        review.load_portfolio(account, ledger),
         cache or None,
         benchmark_symbol=benchmark or None,
         risk_free_rate=risk_free,
@@ -35,12 +36,16 @@ def _review(path, cache, benchmark, risk_free, withholding, start, end):
 
 
 st.title("Portfolio review")
-st.caption("YAML broker only: the IBKR / Inviu / IOL connectors are mocks.")
+st.caption(
+    "The account is a YAML file or a broker's settings (`kind: ibkr`, read live); "
+    "the ledger is a YAML file. The ledger must replay to the account's holdings."
+)
 
 with st.form("review"):
-    path = st.text_input("Portfolio YAML (with a ledger)", str(review.DEMO_LEDGER))
+    account = st.text_input("Account file", str(review.DEMO_ACCOUNT))
+    ledger = st.text_input("Ledger file", str(review.DEMO_LEDGER))
     a, b, c = st.columns(3)
-    benchmark = a.text_input("Benchmark (blank: the YAML's, else SPY)")
+    benchmark = a.text_input("Benchmark (blank: the ledger's, else SPY)")
     rf_text = b.text_input(
         "Risk-free rate, annual fraction (blank: daily ^IRX, USD only)"
     )
@@ -59,7 +64,8 @@ if submitted:
         st.error(f"Risk-free rate must be a fraction such as 0.04, not {rf_text!r}.")
         st.stop()
     st.session_state[ARGS_KEY] = (
-        path,
+        account,
+        ledger,
         state.market_cache_url(),
         benchmark.strip(),
         risk_free,
@@ -70,7 +76,7 @@ if submitted:
 
 args = st.session_state.get(ARGS_KEY)
 if args is None:
-    st.info("Pick a ledger and press **Run**. The demo ledger is filled in.")
+    st.info("Pick an account and a ledger and press **Run**. The demo is filled in.")
     st.stop()
 
 try:
@@ -80,7 +86,7 @@ except review.ReviewError as e:
     if e.breaks is not None:
         st.code(e.breaks.describe())
     st.stop()
-except (MissingFXRateError, FileNotFoundError, ValueError) as e:
+except (MissingFXRateError, OSError, ValueError) as e:  # OSError: no file, no TWS
     st.error(str(e))
     st.stop()
 

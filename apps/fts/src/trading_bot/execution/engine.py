@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from quant_broker.interfaces import Venue
 from quant_core.enums import OrderSide
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -18,7 +19,6 @@ from ..core.schemas import (
 )
 from ..risk_management.portfolio import Portfolio
 from ..runs import RunRecorder
-from .abc import BaseExecutionHandler
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ class ExecutionEngine:
 
     def __init__(
         self,
-        execution_handler: BaseExecutionHandler,
+        execution_handler: Venue,
         portfolio: Portfolio,
         recorder: RunRecorder,
         max_retry_attempts: int = 3,
@@ -61,7 +61,7 @@ class ExecutionEngine:
         """
         Initializes the engine with error handling configuration.
 
-        :param execution_handler: BaseExecutionHandler implementation
+        :param execution_handler: Venue implementation
         :param portfolio: The bot's shared Portfolio object
         :param recorder: Saves this run's orders and fills (``trading_bot.runs``)
         :param max_retry_attempts: Number of retries for transient failures

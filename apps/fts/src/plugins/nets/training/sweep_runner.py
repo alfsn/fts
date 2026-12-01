@@ -20,7 +20,7 @@ from trading_bot.core.performance import trade_win_rate
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.core.repository import ModelRepository
 from trading_bot.core.schemas import BarData
-from trading_bot.execution.build import build_venue
+from trading_bot.execution.build import build_venue, venue_record
 from trading_bot.execution.engine import ExecutionEngine
 from trading_bot.execution.spec import SimVenueSpec
 from trading_bot.modeling import ONNXPredictor
@@ -69,7 +69,7 @@ def run_model_backtest(
             test_dataset_sha=test_dataset_sha,
             # Fill rules are part of the run: two sweeps that differ only in
             # execution must not share (and overwrite) a run_id.
-            params={**backtest_params, "venue": handler.venue_record()},
+            params={**backtest_params, "venue": venue_record(venue)},
         )
 
         # Build Strategy Components

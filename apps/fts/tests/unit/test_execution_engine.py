@@ -6,14 +6,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+# Import classes to be mocked
+from quant_broker.interfaces import Venue
+
 # Import Schemas, Models, and Enums
-from quant_core.enums import OrderSide, OrderStatus
+from quant_core.enums import OrderPurpose, OrderSide, OrderStatus
 from quant_core.models import ExecutionResult, OrderRequest
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
-
-# Import classes to be mocked
-from trading_bot.execution.abc import BaseExecutionHandler
 
 # Import the class we are testing
 from trading_bot.execution.engine import ExecutionEngine
@@ -26,8 +26,8 @@ from trading_bot.runs.tables import OrderLog as OrderLogModel
 
 @pytest.fixture
 def mock_handler() -> MagicMock:
-    """Mocks the BaseExecutionHandler."""
-    handler = MagicMock(spec=BaseExecutionHandler)
+    """Mocks the Venue."""
+    handler = MagicMock(spec=Venue)
     handler.market_name.value = "mock_market"
     return handler
 
@@ -61,9 +61,7 @@ def mock_db_session() -> MagicMock:
 
 
 @pytest.fixture
-def engine(
-    mock_handler: BaseExecutionHandler, mock_portfolio: Portfolio
-) -> ExecutionEngine:
+def engine(mock_handler: Venue, mock_portfolio: Portfolio) -> ExecutionEngine:
     """Returns a standard ExecutionEngine instance with mocks."""
     return ExecutionEngine(
         execution_handler=mock_handler,
@@ -82,6 +80,7 @@ def sample_order_request() -> OrderRequest:
         side=OrderSide.BUY,
         quantity=100.0,
         price=0.50,
+        purpose=OrderPurpose.ENTRY,
     )
 
 
@@ -663,7 +662,11 @@ def test_a_fill_whose_commit_fails_is_applied_later_exactly_once():
     db = sessionmaker(bind=engine_db, autoflush=False)()
 
     order = OrderRequest(
-        instrument_id="MKT_123", side=OrderSide.BUY, quantity=100.0, price=0.5
+        instrument_id="MKT_123",
+        side=OrderSide.BUY,
+        quantity=100.0,
+        price=0.5,
+        purpose=OrderPurpose.ENTRY,
     )
     filled = ExecutionResult(
         order_id="o1",
@@ -672,7 +675,7 @@ def test_a_fill_whose_commit_fails_is_applied_later_exactly_once():
         avg_price=0.5,
         timestamp=datetime(2026, 6, 1, tzinfo=timezone.utc),
     )
-    handler = MagicMock(spec=BaseExecutionHandler)
+    handler = MagicMock(spec=Venue)
     handler.execute_order.return_value = filled
     handler.get_order_status.return_value = filled
     portfolio = Portfolio(initial_balance=1000.0)
@@ -714,7 +717,7 @@ def _live_engine_on_sqlite(result):
     engine_db = create_engine("sqlite+pysqlite:///:memory:")
     ResearchBase.metadata.create_all(engine_db)
     db = sessionmaker(bind=engine_db, autoflush=False)()
-    handler = MagicMock(spec=BaseExecutionHandler)
+    handler = MagicMock(spec=Venue)
     handler.execute_order.return_value = result
     handler.get_order_status.return_value = result
     portfolio = Portfolio(initial_balance=1000.0)
@@ -727,7 +730,11 @@ def _live_engine_on_sqlite(result):
 
 
 _ORDER = OrderRequest(
-    instrument_id="MKT_123", side=OrderSide.BUY, quantity=100.0, price=0.5
+    instrument_id="MKT_123",
+    side=OrderSide.BUY,
+    quantity=100.0,
+    price=0.5,
+    purpose=OrderPurpose.ENTRY,
 )
 _FILLED = ExecutionResult(
     order_id="o1",

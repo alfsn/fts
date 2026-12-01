@@ -9,6 +9,12 @@ venue:
   commission:
     kind: fraction_of_value     # binance spot regular tier: 0.1% of trade value
     fraction: 0.001
+  # Order styles (M5), one for entries and one for exits. A limit,
+  # {kind: limit, collar: 0.02}, fills only within 2% of the signal's close
+  # (an auction limit order at a broker); a gap past it is no trade.
+  order:
+    entry: {kind: market}
+    exit: {kind: market}
 # Starting cash and sizing (trading_bot.core.spec_models.PortfolioSpec)
 portfolio:
   initial_balance: 10000.0

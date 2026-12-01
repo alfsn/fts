@@ -11,7 +11,8 @@ is `quant_core`, the mapping to it is `data_layer`.
                        the benchmark and the risk-free rate
     prepare_what_if  → target weights simulated into a hypothetical ledger
                        (`quant_core.rebalance`), replayed the same way (A1)
-    load_portfolio, cash_rows, position_rows → what a front end shows of it
+    load_portfolio   → an account file and a ledger file, combined (M5)
+    cash_rows, position_rows → what a front end shows of it
 """
 
 from dataclasses import dataclass, field
@@ -42,16 +43,24 @@ from portfolio_analyser.data_layer.market_history import (
     valuation_date,
 )
 from pydantic import Field
+from quant_broker.build import (
+    build_account_reader,
+    build_ledger_reader,
+    load_account_spec,
+    load_ledger_spec,
+)
 from quant_core.analytics import window, window_bound
 from quant_core.enums import Currency
 from quant_core.ledger import Breaks, replay
-from quant_core.models import Benchmark, FXContext, Portfolio
+from quant_core.models import Account, Benchmark, FXContext, Ledger, Portfolio
 from quant_core.rebalance import RebalancePlan, Simulation, simulate
 
 Date = Union[datetime, pd.Timestamp, str, None]
 
 # The committed demo (W2): real tickers, synthetic trades, reconciles exactly.
+# The holdings and the history are two files (M5), as with a live account.
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+DEMO_ACCOUNT = EXAMPLES / "demo_account.yaml"
 DEMO_LEDGER = EXAMPLES / "demo_ledger.yaml"
 # The committed what-if (A1): a 60/40 ETF mix, rebalanced monthly.
 DEMO_WHAT_IF = EXAMPLES / "what_if.yaml"
@@ -182,11 +191,40 @@ def load_what_if(path: Union[str, Path]) -> WhatIfSpec:
     return WhatIfSpec.model_validate(data)
 
 
-def load_portfolio(path: str) -> Portfolio:
-    """A portfolio (snapshot and optional ledger) from a YAML file."""
-    from quant_data.providers.brokers import LocalYamlConnector
+def load_portfolio(
+    account_path: Union[str, Path], ledger_path: Union[str, Path, None] = None
+) -> Portfolio:
+    """The holdings from an account file (``kind: yaml``, or a broker's
+    settings such as ``kind: ibkr``) and, optionally, the history from a
+    ledger file, as one portfolio (M5)."""
+    account = build_account_reader(load_account_spec(account_path)).get_account()
+    ledger = (
+        None
+        if ledger_path is None
+        else build_ledger_reader(load_ledger_spec(ledger_path)).get_ledger()
+    )
+    return combine(account, ledger)
 
-    return LocalYamlConnector(file_path=path).get_portfolio()
+
+def combine(account: Account, ledger: Optional[Ledger] = None) -> Portfolio:
+    """Positions and cash from the account; transactions, the base currency
+    and the benchmark from the ledger, when there is one. Whether they agree is
+    ``build_snapshot``'s reconciliation: a quantity break stops the review."""
+    if ledger is None:
+        return Portfolio(
+            timestamp=account.timestamp,
+            base_currency=account.base_currency,
+            positions=account.positions,
+            cash_balances=account.cash_balances,
+        )
+    return Portfolio(
+        timestamp=account.timestamp,
+        base_currency=ledger.base_currency,
+        positions=account.positions,
+        cash_balances=account.cash_balances,
+        transactions=ledger.transactions,
+        benchmark=ledger.benchmark or Benchmark(),
+    )
 
 
 def cash_rows(snapshot: Snapshot) -> list[CashRow]:

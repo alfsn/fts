@@ -3,7 +3,9 @@
 import logging
 from typing import Dict, Optional
 
-from quant_core.enums import OrderSide, SignalType
+from quant_broker.interfaces import Venue
+from quant_core.enums import OrderPurpose, OrderSide, SignalType
+from quant_core.orders import purpose_of
 
 from ..core.schemas import (
     MarketData,
@@ -13,7 +15,6 @@ from ..core.schemas import (
     SizingOutput,
     TradeSignal,
 )
-from ..execution.abc import BaseExecutionHandler
 from .abc import BaseSizingStrategy
 from .portfolio import Portfolio
 
@@ -37,7 +38,7 @@ class RiskManager:
         sizer: BaseSizingStrategy,
         max_allocation_per_market: float = 0.25,
         max_total_positions: int = 10,
-        venue: Optional[BaseExecutionHandler] = None,
+        venue: Optional[Venue] = None,
     ):
         """
         Initializes the RiskManager.
@@ -116,11 +117,18 @@ class RiskManager:
             OrderSide.BUY if signal.signal_type == SignalType.BUY else OrderSide.SELL
         )
 
+        held = sum(
+            p.quantity
+            for p in portfolio_state.positions
+            if p.instrument_id == signal.instrument_id
+        )
         final_order = OrderRequest(
             instrument_id=signal.instrument_id,
             side=order_side,
             quantity=order_shares,
             price=limit_price,
+            # Entry or exit picks the venue's order style (M5)
+            purpose=purpose_of(order_side, order_shares, held),
         )
 
         logger.info(
@@ -186,6 +194,7 @@ class RiskManager:
             side=side,
             quantity=size_to_exit,
             price=price,
+            purpose=OrderPurpose.EXIT,
         )
 
     def _passes_risk_checks(
