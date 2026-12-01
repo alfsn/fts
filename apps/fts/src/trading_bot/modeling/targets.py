@@ -1,61 +1,128 @@
-"""Does the model's target match the venue's fill? (T1-D10)
+"""Where a run's orders fill (F1): read from the model, never from a venue YAML.
 
-The P&L of a backtest is always the venue's fill to fill; the target only
-decides what the model learnt. When the target's entry is not the venue's
-fill (or its exit another field), a good IC can trade badly. Every run checks
-this before it starts and refuses a mismatch unless its spec marks it
-deliberate (``allow_target_mismatch: true``); the result goes on the run card.
+A model learns one move, ``target.entry`` to ``target.exit``, on bars of one
+size. The run's fill is the target's entry, and ``quant_core.price_points.
+fill_event`` turns it and the bar size into the event an order can trade at
+(the open or close auction, or the next trade). A venue that can't do that
+event is refused (``trading_bot.execution.build.build_venue``). Only the
+simulator takes a ``fill_override``, for a deliberate what-if run; the card
+records where the fill came from.
 """
 
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Iterable, Literal, Optional
 
-from quant_core.price_points import PricePoint, TargetSpec
+from pydantic import BaseModel, ConfigDict
+from quant_core.intervals import interval_to_timedelta
+from quant_core.price_points import FillEvent, PricePoint, TargetSpec, fill_event
+
+# The fill a run without a model uses: the next bar's open.
+DEFAULT_FILL = PricePoint(field="open", offset=1)
 
 
-class TargetMismatchError(ValueError):
-    """The model's target does not start at the venue's fill."""
+class RunFillError(ValueError):
+    """The run's fill can't be decided, or no venue can trade it."""
 
 
-def check_target_fill(
-    target: TargetSpec, fill: PricePoint, allow: bool = False
-) -> Dict[str, Any]:
-    """``{target, fill, matches, allowed}`` for the run card. Matches when the
-    target enters at the fill and exits at the same field. Raises
-    ``TargetMismatchError`` on a mismatch unless ``allow``."""
-    matches = target.entry == fill and target.exit.field == fill.field
-    if not matches and not allow:
-        raise TargetMismatchError(
-            f"The model's target {target.label} does not match the venue's fill "
-            f"{fill.label}: the model learnt a move its trades can't capture. "
-            "Retrain on a target that enters at the fill, use a venue that fills "
-            "at the target's entry, or set `allow_target_mismatch: true` for a "
-            "deliberate venue test."
+class RunFill(BaseModel):
+    """The run's fill: the price point the simulator fills at, the bar size,
+    the event a broker trades at (None only for a simulator override that has
+    no event), where the fill came from, and the model's target."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    fill: PricePoint
+    interval: str
+    event: Optional[FillEvent]
+    source: Literal["model", "override", "default"]
+    target: Optional[TargetSpec] = None
+
+    def record(self) -> Dict[str, Any]:
+        """What the run card keeps (``runs.target_check``)."""
+        return {
+            "target": self.target.label if self.target else None,
+            "fill": self.fill.label,
+            "interval": self.interval,
+            "event": self.event.value if self.event else None,
+            "source": self.source,
+        }
+
+
+def run_fill(
+    target: Optional[TargetSpec],
+    interval: str,
+    override: Optional[PricePoint] = None,
+) -> RunFill:
+    """The fill of a run whose model predicts ``target`` on ``interval`` bars
+    (no target: a run without a model, filling at ``DEFAULT_FILL``). Raises
+    ``RunFillError`` when no event trades the fill, or when the target exits
+    at another field than it enters (its trades couldn't capture the move),
+    unless ``override`` sets the fill on purpose."""
+    interval_to_timedelta(interval)  # an unknown interval fails here
+    if override is not None:
+        try:
+            event: Optional[FillEvent] = fill_event(override, interval)
+        except ValueError:
+            event = None  # the simulator fills it anyway; no broker takes an override
+        return RunFill(
+            fill=override,
+            interval=interval,
+            event=event,
+            source="override",
+            target=target,
         )
-    return {
-        "target": target.label,
-        "fill": fill.label,
-        "matches": matches,
-        "allowed": allow,
-    }
+    if target is not None and target.exit.field != target.entry.field:
+        raise RunFillError(
+            f"The model's target {target.label} enters at the {target.entry.field} "
+            f"and exits at the {target.exit.field}: its trades fill at the "
+            f"{target.entry.field} both ways, so they can't capture the move. "
+            "Retrain on a target that exits at the field it enters, or set the "
+            "simulator's `fill_override` for a deliberate what-if run."
+        )
+    fill = target.entry if target is not None else DEFAULT_FILL
+    try:
+        event = fill_event(fill, interval)
+    except ValueError as e:
+        raise RunFillError(
+            f"{e} Retrain on a target with a fill event, or set the simulator's "
+            "`fill_override` for a deliberate what-if run."
+        ) from e
+    return RunFill(
+        fill=fill,
+        interval=interval,
+        event=event,
+        source="model" if target is not None else "default",
+        target=target,
+    )
 
 
-def check_run_targets(
-    strategies: Iterable[Any], fill: Optional[PricePoint], allow: bool = False
-) -> Optional[Dict[str, Any]]:
-    """``check_target_fill`` for the run's model. None when there is nothing
-    to compare: a plugin venue (``fill`` None; fts doesn't know its fill rule)
-    or no strategy with a model. Two models with different targets in one run
-    are refused: the card holds one check."""
-    if fill is None:
-        return None
-    targets = {
-        s.target
-        for s in strategies
-        if isinstance(getattr(s, "target", None), TargetSpec)
-    }
-    if not targets:
-        return None
-    if len(targets) > 1:
-        labels = sorted(t.label for t in targets)
-        raise TargetMismatchError(f"The run's models have different targets: {labels}.")
-    return check_target_fill(targets.pop(), fill, allow)
+def resolve_run_fill(
+    strategies: Iterable[Any],
+    *,
+    override: Optional[PricePoint] = None,
+    interval: Optional[str] = None,
+) -> RunFill:
+    """``run_fill`` for the run's model, read from its strategies
+    (``BaseStrategy.target`` and ``interval``). Two models with different
+    targets or bar sizes are refused: a run has one fill. A run without a
+    model must state ``interval``; one with a model may, and it must be the
+    model's."""
+    models = {(s.target, s.interval) for s in strategies if s.target is not None}
+    if len(models) > 1:
+        labels = sorted(f"{t.label} on {i}" for t, i in models)
+        raise RunFillError(f"The run's models differ in target or bar size: {labels}.")
+    if not models:
+        if interval is None:
+            raise RunFillError(
+                "A run without a model must state its bar size (`interval:` in the task)."
+            )
+        return run_fill(None, interval, override)
+    target, model_interval = models.pop()
+    if model_interval is None:
+        raise RunFillError(f"The model predicting {target.label} has no bar size.")
+    if interval is not None and interval_to_timedelta(
+        interval
+    ) != interval_to_timedelta(model_interval):
+        raise RunFillError(
+            f"The task's interval {interval} is not the model's bar size {model_interval}."
+        )
+    return run_fill(target, model_interval, override)

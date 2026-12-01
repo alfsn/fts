@@ -13,7 +13,7 @@ from trading_bot.core.spec_models import (
     PortfolioSpec,
 )
 from trading_bot.execution.spec import SimVenueSpec
-from trading_bot.modeling.targets import check_target_fill
+from trading_bot.modeling.targets import run_fill
 
 
 class HParamStudySpec(BaseComposableSpec):
@@ -78,11 +78,6 @@ class SweepSpec(BaseComposableSpec):
         default_factory=TargetSpec.fill_to_fill,
         description="What the models predict (T1); fill to fill, h = 1 by default",
     )
-    allow_target_mismatch: bool = Field(
-        default=False,
-        description="Backtest even when the venue's fill differs from the target's "
-        "entry (a venue sensitivity test); recorded on the run card",
-    )
 
     base_model_params: Dict[str, Any] = Field(
         default_factory=dict, description="Fixed non-swept model hyperparameters"
@@ -92,8 +87,8 @@ class SweepSpec(BaseComposableSpec):
     )
 
     @model_validator(mode="after")
-    def _target_matches_fill(self) -> "SweepSpec":
-        # Refuse a mismatch when the spec loads, not after the first model
-        # has trained and been registered.
-        check_target_fill(self.target, self.venue.fill, self.allow_target_mismatch)
+    def _target_has_a_fill(self) -> "SweepSpec":
+        # Refuse a target no venue can trade (F1) when the spec loads, not
+        # after the first model has trained and been registered.
+        run_fill(self.target, self.market.interval, self.venue.fill_override)
         return self

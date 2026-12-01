@@ -1,7 +1,8 @@
 # src/trading_bot/core/pipeline.py
 
 import logging
-from typing import Any, Optional
+from datetime import datetime
+from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
@@ -45,6 +46,8 @@ class TradingPipeline:
         self.portfolio = portfolio
         self.prediction_logger = prediction_logger
         self.raise_on_error = raise_on_error
+        # The newest bar the strategy has been given, per instrument (F1)
+        self._seen: Dict[str, datetime] = {}
 
     def execute_single_tick(
         self,
@@ -52,9 +55,15 @@ class TradingPipeline:
         ingestion_output: Optional[IngestionEngineOutput] = None,
         *,
         raise_on_error: Optional[bool] = None,
+        trade: bool = True,
     ) -> None:
         """
         Executes one complete pass of the trading bot pipeline.
+
+        A heartbeat is not a bar (F1): order status is checked on every
+        call, but the strategy sees only instruments whose newest bar it
+        hasn't seen (data without bars always passes). In a replay every bar
+        is new.
 
         1. Fetches all market and external data.
         2. Feeds data to the Strategy Engine to generate raw trading signals.
@@ -63,6 +72,8 @@ class TradingPipeline:
 
         :param db: The optional SQLAlchemy database session.
         :param ingestion_output: Optional pre-fetched or simulated ingestion data.
+        :param trade: False records the bars as seen and checks orders, but
+            runs no strategy (a live loop's first heartbeat after a restart).
         """
         logger.debug("--- Starting pipeline tick ---")
         strict = self.raise_on_error if raise_on_error is None else raise_on_error
@@ -70,13 +81,18 @@ class TradingPipeline:
             # Step 1: Ingest Data
             if ingestion_output is None:
                 ingestion_output = self.ingestion.fetch_all_data()
-            if not ingestion_output.market_data:
-                logger.debug("No active market data received this tick.")
-                return
 
-            # Advance execution engine state for the new tick
+            # Advance execution engine state and check open orders, every heartbeat
             if db is not None:
                 self.execution.on_tick(ingestion_output, db)
+
+            fresh = [md for md in ingestion_output.market_data if self._is_new(md)]
+            if not fresh or not trade:
+                logger.debug("No new bar this tick.")
+                return
+            ingestion_output = ingestion_output.model_copy(
+                update={"market_data": fresh}
+            )
 
             # Step 2: Generate Strategy Signals
             signals = self.strategy.process_data_tick(
@@ -133,3 +149,15 @@ class TradingPipeline:
             if strict:
                 raise
         logger.debug("--- Finished pipeline tick ---")
+
+    def _is_new(self, market_data: Any) -> bool:
+        """Whether ``market_data`` brings a bar newer than the last one the
+        strategy saw; records it. Data without bars is always new."""
+        if not market_data.recent_bars:
+            return True
+        stamp = market_data.recent_bars[-1].timestamp
+        last = self._seen.get(market_data.instrument_id)
+        if last is not None and stamp <= last:
+            return False
+        self._seen[market_data.instrument_id] = stamp
+        return True

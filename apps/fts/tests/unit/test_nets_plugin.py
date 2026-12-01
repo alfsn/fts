@@ -908,6 +908,9 @@ def test_sweep_yaml_slippage_reaches_the_fills(tmp_path):
                 model_id="model_123", val_ic=0.1, val_loss=0.5
             )
             strategy.return_value.name = "nets_lstm"
+            # The fill is read from the model's file (F1)
+            strategy.return_value.target = TargetSpec.fill_to_fill(1)
+            strategy.return_value.interval = "30m"
             repo.return_value.get_model.return_value = model
             run_parameter_sweep(SweepSpec.from_yaml(path), output_dir=None)
         return seen["price"], seen["run_id"]

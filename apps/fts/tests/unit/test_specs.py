@@ -23,7 +23,6 @@ dates:
 
 venue:
   kind: simulated
-  fill: {field: open, offset: 1}
   slippage: {kind: flat, fraction: 0.001}
   commission: {kind: fraction_of_value, fraction: 0.001}
   order: {entry: {kind: market}, exit: {kind: market}}
@@ -53,7 +52,7 @@ output_dir: "../runs/reports"
     assert spec.market.instrument_id == "BTC/USDT"
     assert spec.model_type == "lstm"
     assert spec.market.interval == "30m"
-    assert (spec.venue.fill.field, spec.venue.fill.offset) == ("open", 1)
+    assert spec.venue.fill_override is None
     assert spec.venue.slippage.fraction == 0.001
     assert spec.portfolio.initial_balance == 10000.0
     assert spec.portfolio.position_size_pct == 0.10
@@ -165,7 +164,7 @@ def test_repo_specs_loading():
     assert bt_spec.market.instrument_id == "BTC/USDT"
     assert bt_spec.market.interval == "30m"
     assert bt_spec.model_type == "lstm"
-    assert bt_spec.venue.fill.offset == 1
+    assert bt_spec.venue.fill_override is None
 
     # Verify canonical training spec load
     train_path = PROJECT_ROOT / "specs/train/BTCUSDT/lstm_hparam_ohlcv.yaml"
