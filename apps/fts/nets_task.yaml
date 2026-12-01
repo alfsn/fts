@@ -9,7 +9,7 @@ strategies:
       predictor:
         class_path: "trading_bot.modeling.inference.ONNXPredictor"
         params:
-          model_path: "models/registry/2f0ef321ee03.onnx"
+          model_path: "models/registry/555a4cfdd5b8.onnx"
       output_selector:
         class_path: "nets.output_selectors.SimpleThresholdClassifier"
         params:

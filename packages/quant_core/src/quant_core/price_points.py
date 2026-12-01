@@ -4,8 +4,9 @@ Price points (T1): which price of which bar, counted from the signal bar t.
 A ``PricePoint`` is a field of a bar and an offset in bars: ``{open, 1}`` is
 the next bar's open. Fills and targets are both price points:
 
-- a **fill** (``SimVenueSpec.fill``) is where a market order trades: ``open``
-  or ``close``, offset >= 1 (checked by the venue spec);
+- a **fill** is where a market order trades: ``open`` or ``close``, offset
+  >= 1. It is the model's target entry (F1), and ``fill_event`` turns it and
+  the bar size into the event a venue trades at;
 - a **target** (``TargetSpec``) is the log return from an ``entry`` point to
   an ``exit`` point, ``log(exit / entry)``; its horizon is the bars it spans.
 

@@ -50,6 +50,8 @@ the target assumes.
 - A **target** is the log return between two price points, `entry` and `exit`: `y = log(exit / entry)`. The
   horizon is `exit.offset − entry.offset`; purge, embargo and Newey-West lags all read it.
 
+> F1 ([fills-from-the-model.md](fills-from-the-model.md)) replaces T1-D2 and T1-D10: the venue no longer states a fill (`SimVenueSpec.fill` became the simulator-only `fill_override`), the fill is the model's target entry on its bar size, and `allow_target_mismatch` is gone.
+
 | # | Decision |
 |---|---|
 | T1-D1 | `PricePoint` lives in `quant_core` (a neutral module, e.g. `quant_core.price_points`), with `time(bar)` (start for open, end for close; high/low have none). Shared by fills and targets, and later by the analyser's what-if (A1). |
