@@ -4,15 +4,10 @@
 # (GGAL.BA, YPFD.BA) held across YPFD's 10:1 split on 2026-08-03: the split
 # comes from the cached corporate actions, so the snapshot holds 600 YPF.
 # Trade prices are the as-traded (raw) closes of the trade dates.
+#   portfolio-analyser client-review --account examples/demo_account.yaml --ledger examples/demo_ledger.yaml
+kind: yaml
 base_currency: USD
 benchmark: {symbol: SPY, currency: USD}
-positions:
-  - {instrument_id: AAPL, currency: USD, quantity: 50, cost_basis: 177.57}
-  - {instrument_id: GGAL, provider_symbol: GGAL.BA, currency: ARS, quantity: 1000, cost_basis: 1035.1}
-  - {instrument_id: YPF, provider_symbol: YPFD.BA, currency: ARS, quantity: 600, cost_basis: 873.56}
-cash_balances:
-  - {currency: USD, total: 8144.2, available: 8144.2}
-  - {currency: ARS, total: 1440764.0, available: 1440764.0}
 transactions:
   - {date: 2023-11-01, type: deposit, currency: USD, amount: 20000}
   - {date: 2023-11-02, type: buy, currency: USD, instrument_id: AAPL, quantity: 80, price: 177.57, fees: 1.0}

@@ -8,7 +8,7 @@ from click.testing import CliRunner
 from portfolio_analyser.main import cli
 from portfolio_analyser.visualization.plot_factory import backward_analytics_figures
 from quant_data.providers import YFinanceMarketDataProvider
-from test_analyze import CLOSES, LEDGER, PORTFOLIO, _stub_get_bars
+from test_analyze import CLOSES, LEDGER, PORTFOLIO, _stub_get_bars, source_args
 
 
 def test_backward_analytics_figures_without_a_baseline():
@@ -68,15 +68,10 @@ def _review(monkeypatch, tmp_path, yaml, closes=CLOSES, extra_args=()):
     monkeypatch.setattr(
         YFinanceMarketDataProvider, "get_corporate_actions", lambda self, s: []
     )
-    path = tmp_path / "portfolio.yaml"
-    path.write_text(yaml)
     monkeypatch.chdir(tmp_path)
     args = [
         "client-review",
-        "--broker",
-        "yaml",
-        "--file",
-        str(path),
+        *source_args(tmp_path, yaml),
         "--db-url",
         "sqlite://",
         *extra_args,
@@ -90,7 +85,7 @@ def test_client_review_reports_on_the_ledger(monkeypatch, tmp_path):
     assert result.exit_code == 0, result.output
     assert "Reconciliation: OK" in result.output
     assert "from 2024-01" in result.output and "valued days" in result.output
-    html = (tmp_path / "client_review_yaml.html").read_text(encoding="utf-8")
+    html = (tmp_path / "client_review_ledger.html").read_text(encoding="utf-8")
     assert "Risk KPIs" in html
     assert "Benchmark KPIs" not in html  # SPY has no prices in this stub
     assert "No prices for benchmark SPY" in result.output
@@ -104,7 +99,7 @@ def test_client_review_compares_against_the_total_return_benchmark(
 
     assert result.exit_code == 0, result.output
     assert "No prices" not in result.output and "No ^IRX" not in result.output
-    html = (tmp_path / "client_review_yaml.html").read_text(encoding="utf-8")
+    html = (tmp_path / "client_review_ledger.html").read_text(encoding="utf-8")
     assert "SPY (total return, gross dividends)" in html
     assert "Benchmark KPIs" in html and "Alpha" in html
     assert "min 252" in html  # weekly stub bars: too few for a beta, shown as n/a
@@ -120,7 +115,7 @@ def test_client_review_labels_net_dividends(monkeypatch, tmp_path):
     )
 
     assert result.exit_code == 0, result.output
-    html = (tmp_path / "client_review_yaml.html").read_text(encoding="utf-8")
+    html = (tmp_path / "client_review_ledger.html").read_text(encoding="utf-8")
     assert "SPY (total return, net of 30% withholding)" in html
 
 
@@ -130,7 +125,7 @@ def test_client_review_refuses_a_us_tbill_for_an_ars_portfolio(monkeypatch, tmp_
 
     assert result.exit_code != 0
     assert "--risk-free-rate" in result.output
-    assert not (tmp_path / "client_review_yaml.html").exists()
+    assert not (tmp_path / "client_review_ledger.html").exists()
 
     result = _review(monkeypatch, tmp_path, ars, MARKET, ["--risk-free-rate", "0.3"])
     assert result.exit_code == 0, result.output
@@ -139,9 +134,9 @@ def test_client_review_refuses_a_us_tbill_for_an_ars_portfolio(monkeypatch, tmp_
 def test_client_review_refuses_without_a_ledger(monkeypatch, tmp_path):
     result = _review(monkeypatch, tmp_path, PORTFOLIO)
 
-    assert result.exit_code != 0
-    assert "transactions" in result.output
-    assert not (tmp_path / "client_review_yaml.html").exists()
+    assert result.exit_code == 2  # the CLI requires --ledger (M5)
+    assert "--ledger" in result.output
+    assert not (tmp_path / "client_review_ledger.html").exists()
 
 
 def test_client_review_refuses_on_a_quantity_break(monkeypatch, tmp_path):
@@ -149,7 +144,7 @@ def test_client_review_refuses_on_a_quantity_break(monkeypatch, tmp_path):
 
     assert result.exit_code != 0
     assert "quantity break YPF (ARS)" in result.output
-    assert not (tmp_path / "client_review_yaml.html").exists()
+    assert not (tmp_path / "client_review_ledger.html").exists()
 
 
 def test_client_review_values_follow_the_market(monkeypatch, tmp_path):
@@ -161,7 +156,6 @@ def test_client_review_values_follow_the_market(monkeypatch, tmp_path):
         valuation_date,
     )
     from quant_core.analytics import compute_twr
-    from quant_data.providers.brokers import LocalYamlConnector
 
     monkeypatch.setattr(YFinanceMarketDataProvider, "get_bars", _stub_get_bars(CLOSES))
     monkeypatch.setattr(YFinanceMarketDataProvider, "rate_limit", None)
@@ -172,10 +166,10 @@ def test_client_review_values_follow_the_market(monkeypatch, tmp_path):
     at_market = LEDGER.replace("amount: 1450000", "amount: 1000000").replace(
         "price: 12000", "price: 7500"
     )
-    path = tmp_path / "portfolio.yaml"
-    path.write_text(PORTFOLIO + at_market % 100)
-    portfolio = LocalYamlConnector(str(path)).get_portfolio()
-    from portfolio_analyser.review import prepare_history
+    _, account, _, ledger = source_args(tmp_path, PORTFOLIO + at_market % 100)
+    from portfolio_analyser.review import load_portfolio, prepare_history
+
+    portfolio = load_portfolio(account, ledger)
 
     closes, actions = prepare_history(portfolio, "sqlite://")
     fx = usd_per_unit(ccl_series(closes, actions), closes.index)

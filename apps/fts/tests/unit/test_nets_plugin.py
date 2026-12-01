@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pytest
 from nets.output_selectors import DynamicThresholdClassifier, SimpleThresholdClassifier
-from quant_core.enums import AssetType, BarType, Geography
+from quant_core.enums import AssetType, BarType, Geography, OrderPurpose
 from quant_core.models import CashBalance, TradFiDetails
 from quant_core.price_points import TargetSpec
 from trading_bot.core.schemas import BarData
@@ -839,6 +839,7 @@ def test_sweep_yaml_slippage_reaches_the_fills(tmp_path):
                 "kind": "simulated",
                 "slippage": {"kind": "flat", "fraction": fraction},
                 "commission": {"kind": "fraction_of_value", "fraction": 0.0},
+                "order": {"entry": {"kind": "market"}, "exit": {"kind": "market"}},
             },
         )
         path = tmp_path / f"sweep_{fraction}.yaml"
@@ -853,7 +854,11 @@ def test_sweep_yaml_slippage_reaches_the_fills(tmp_path):
             venue.on_tick(tick(0, 100.0, 100.0))
             order_id = venue.execute_order(
                 OrderRequest(
-                    instrument_id="GGAL", side=OrderSide.BUY, quantity=1.0, price=100.0
+                    instrument_id="GGAL",
+                    side=OrderSide.BUY,
+                    quantity=1.0,
+                    price=100.0,
+                    purpose=OrderPurpose.ENTRY,
                 )
             ).order_id
             venue.on_tick(tick(1, 100.0, 100.0))

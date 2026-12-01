@@ -218,7 +218,7 @@ trading_bot/
 │       │
 │       ├── execution/             # Module 4: Execution Engine
 │       │   ├── __init__.py
-│       │   ├── abc.py             # Abstract BaseExecutionHandler
+│       │   ├── spec.py            # venue: kinds (simulated, plugin, ibkr); the Venue interface is quant_broker's
 │       │   ├── engine.py          # Main engine to process orders, handle retries
 │       │   ├── wallet.py          # Securely manages private keys for signing
 │       │   └── handlers/          # Concrete execution implementations

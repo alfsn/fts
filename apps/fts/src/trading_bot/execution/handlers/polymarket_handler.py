@@ -5,16 +5,17 @@ import uuid
 from datetime import datetime, timezone
 from typing import Mapping
 
+from quant_broker.interfaces import Venue
+
 from ...core.enums import OrderStatus
 from ...core.schemas import ExecutionResult, OrderRequest
-from ..abc import BaseExecutionHandler
 
 logger = logging.getLogger(__name__)
 
 
-class PolymarketHandler(BaseExecutionHandler):
+class PolymarketHandler(Venue):
     """
-    A concrete mock implementation of BaseExecutionHandler.
+    A concrete mock implementation of Venue.
     Simulates placing, canceling, and checking order statuses on Polymarket.
     """
 

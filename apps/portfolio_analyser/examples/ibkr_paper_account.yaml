@@ -1,0 +1,12 @@
+# An IBKR account, read live and read-only (M5). TWS or IB Gateway must be
+# running and logged in, with the API enabled (TWS: Configure > API > Settings).
+# The API has no password: the TWS login is the authentication.
+#   portfolio-analyser analyze --account examples/ibkr_paper_account.yaml
+# Only long stocks and ETFs can be valued; anything else stops the report.
+# History comes from a ledger file (--ledger); IBKR's API keeps days, not years.
+# A copy that names your account id belongs in private/ (git-ignored).
+kind: ibkr
+host: 127.0.0.1
+port: 7497        # TWS paper (7496 live; IB Gateway 4002 paper, 4001 live)
+client_id: 2      # each connected program needs its own
+# account: DU1234567   # needed only when the login manages several accounts

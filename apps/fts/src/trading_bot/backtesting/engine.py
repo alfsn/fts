@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 from ..backtesting.abc import BaseBacktestDataReader
 from ..core.loop import HistoricalReplayLoop
 from ..core.pipeline import TradingPipeline
-from ..execution.abc import BaseExecutionHandler
+from ..execution.build import venue_record
+from ..execution.sim_venue import SimVenue
 from ..modeling.targets import check_run_targets
 from ..runs import (
     EquityPoint,
@@ -66,28 +67,31 @@ class BacktestEngine:
         self.model_id = model_id
         self.allow_target_mismatch = allow_target_mismatch
 
-    def _venue(self) -> Optional[BaseExecutionHandler]:
+    def _venue(self) -> SimVenue:
+        """The simulator. A backtest runs only on ``SimVenue``: its spec is
+        the venue's whole record (run card, run_id), and a broker or plugin
+        venue could send real orders or fill by rules fts can't record."""
         venue = getattr(getattr(self.pipeline, "execution", None), "handler", None)
-        return venue if isinstance(venue, BaseExecutionHandler) else None
+        if not isinstance(venue, SimVenue):
+            raise TypeError(
+                f"A backtest runs on the simulator (SimVenue), not on "
+                f"{type(venue).__name__}."
+            )
+        return venue
 
     def _target_check(self) -> Optional[Dict[str, Any]]:
         """The model's target against the venue's fill (T1); raises
         ``TargetMismatchError`` on a mismatch that is not allowed."""
-        venue = self._venue()
         strategy = getattr(self.pipeline, "strategy", None)
         return check_run_targets(
             getattr(strategy, "strategies", []),
-            venue.fill if venue else None,
+            self._venue().fill,
             self.allow_target_mismatch,
         )
 
-    def _venue_record(self) -> Optional[Dict[str, Any]]:
-        """The venue for the run card, as the venue describes itself (M4)."""
-        execution = getattr(self.pipeline, "execution", None)
-        venue = getattr(execution, "handler", None)
-        if isinstance(venue, BaseExecutionHandler):
-            return venue.venue_record()
-        return None
+    def _venue_record(self) -> Dict[str, Any]:
+        """The venue for the run card (M4): the simulator's spec."""
+        return venue_record(self._venue().spec)
 
     def run(
         self, run_id: Optional[str] = None, clear_previous_run: bool = False
@@ -105,6 +109,7 @@ class BacktestEngine:
         :return: Compiled BacktestResult object.
         """
         # Before anything is written: a refused run leaves no rows
+        self._venue()
         target_check = self._target_check()
 
         if not run_id or run_id == "backtest_run":

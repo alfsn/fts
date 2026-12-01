@@ -2,16 +2,8 @@
 
 from enum import Enum
 
-
-class OrderSide(str, Enum):
-    """
-    Represents the side of an order.
-
-    Used by the Execution Engine and for logging trades.
-    """
-
-    BUY = "buy"
-    SELL = "sell"
+# Order enums cross the Venue boundary (quant_broker): one copy, in quant_core (M5).
+from quant_core.enums import OrderSide, OrderStatus, OrderType  # noqa: F401
 
 
 class SignalType(str, Enum):
@@ -38,22 +30,6 @@ class BarType(str, Enum):
     TIME = "time"  # Sampled every X minutes
     VOLUME = "volume"  # Sampled every X shares traded
     DOLLAR = "dollar"  # Sampled every X currency units traded
-
-
-class OrderStatus(str, Enum):
-    """
-    Represents the lifecycle state of an order sent to the exchange.
-
-    Used by the Execution Engine and Portfolio Manager.
-    """
-
-    PENDING = "pending"  # Order created but not yet sent
-    OPEN = "open"  # Order sent and active in the order book
-    FILLED = "filled"  # Order has been completely filled
-    PARTIALLY_FILLED = "partially_filled"  # Order has been partially filled
-    CANCELLED = "cancelled"  # Order was cancelled
-    REJECTED = "rejected"  # Order was rejected by the exchange
-    FAILED = "failed"  # Order failed due to an on-chain or API error
 
 
 class SizingStrategyType(str, Enum):
@@ -84,13 +60,3 @@ class PositionStatus(str, Enum):
 
     OPEN = "open"
     CLOSED = "closed"
-
-
-class OrderType(str, Enum):
-    """
-    Represents the type of an order.
-    """
-
-    LIMIT = "limit"
-    MARKET = "market"
-    STOP = "stop"

@@ -26,6 +26,7 @@ venue:
   fill: {field: open, offset: 1}
   slippage: {kind: flat, fraction: 0.001}
   commission: {kind: fraction_of_value, fraction: 0.001}
+  order: {entry: {kind: market}, exit: {kind: market}}
 
 portfolio:
   initial_balance: 10000.0

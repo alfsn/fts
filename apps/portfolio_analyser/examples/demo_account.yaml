@@ -1,0 +1,15 @@
+# Demo account (W2, split from the ledger in M5): what the demo holds today,
+# typed by hand. The ledger beside it (demo_ledger.yaml) must replay to these
+# holdings: 600 YPF only after YPFD's 10:1 split on 2026-08-03, applied from the
+# cached corporate actions. A live account is a broker's settings file instead
+# (ibkr_paper_account.yaml).
+#   portfolio-analyser analyze --account examples/demo_account.yaml
+kind: yaml
+base_currency: USD
+positions:
+  - {instrument_id: AAPL, currency: USD, quantity: 50, cost_basis: 177.57}
+  - {instrument_id: GGAL, provider_symbol: GGAL.BA, currency: ARS, quantity: 1000, cost_basis: 1035.1}
+  - {instrument_id: YPF, provider_symbol: YPFD.BA, currency: ARS, quantity: 600, cost_basis: 873.56}
+cash_balances:
+  - {currency: USD, total: 8144.2, available: 8144.2}
+  - {currency: ARS, total: 1440764.0, available: 1440764.0}

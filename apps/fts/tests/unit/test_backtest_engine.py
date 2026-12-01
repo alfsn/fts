@@ -5,6 +5,7 @@ import pytest
 from quant_core.enums import (
     AssetType,
     Geography,
+    OrderPurpose,
     OrderSide,
     OrderStatus,
     TransactionType,
@@ -139,6 +140,7 @@ def _fill(pipeline, db, ts, side, quantity, price, order_id, fees=0.0):
         side=side,
         quantity=quantity,
         price=price,
+        purpose=OrderPurpose.ENTRY,
     )
     result = ExecutionResult(
         order_id=order_id,
@@ -160,9 +162,23 @@ def _pipeline(portfolio, instrument_id, strategy_name="test_strat"):
     pipeline.portfolio = portfolio
     pipeline.strategy = MagicMock(strategies=[strategy])
     pipeline.prediction_logger = MagicMock()
-    pipeline.execution = MagicMock()
+    pipeline.execution = MagicMock(handler=build_venue(_sim_spec(0.0)))
     pipeline.instrument_id = instrument_id
     return pipeline
+
+
+def test_a_backtest_refuses_a_venue_other_than_the_simulator(
+    sql_db_session: Session,
+):
+    pipeline = _pipeline(Portfolio(initial_balance=10000.0), "AAPL")
+    pipeline.execution.handler = MagicMock()
+    engine = BacktestEngine(
+        pipeline=pipeline,
+        data_reader=DummyDataReader("AAPL", []),
+        db=sql_db_session,
+    )
+    with pytest.raises(TypeError, match="SimVenue"):
+        engine.run(run_id="refused")
 
 
 def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
@@ -174,6 +190,7 @@ def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
         kind="simulated",
         slippage=FlatPriceSlip(fraction=0.0),
         commission=FractionOfValueCommission(fraction=0.001),
+        order={"entry": {"kind": "market"}, "exit": {"kind": "market"}},
     )
     portfolio = Portfolio(initial_balance=10000.0)
     pipeline = _pipeline(portfolio, "AAPL")
@@ -218,6 +235,7 @@ def _sim_spec(commission):
         kind="simulated",
         slippage=FlatPriceSlip(fraction=0.0),
         commission=FractionOfValueCommission(fraction=commission),
+        order={"entry": {"kind": "market"}, "exit": {"kind": "market"}},
     )
 
 
@@ -262,6 +280,7 @@ def test_a_target_that_does_not_start_at_the_fill_is_refused_unless_allowed(
         fill={"field": "close", "offset": 1},
         slippage=FlatPriceSlip(fraction=0.0),
         commission=FractionOfValueCommission(fraction=0.0),
+        order={"entry": {"kind": "market"}, "exit": {"kind": "market"}},
     )
 
     def engine(allow):
@@ -574,6 +593,7 @@ def test_a_missing_fill_row_fails_the_run(sql_db_session):
                 side=OrderSide.BUY,
                 quantity=0.1,
                 price=50000.0,
+                purpose=OrderPurpose.ENTRY,
             )
             pipeline.portfolio.add_open_order("o1", order)
             pipeline.portfolio.update_order_status(
@@ -725,7 +745,11 @@ def test_two_runs_can_reuse_an_order_id():
     ResearchBase.metadata.create_all(engine)
     t0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
     order = OrderRequest(
-        instrument_id="BTC/USDT", side=OrderSide.BUY, quantity=1.0, price=1.0
+        instrument_id="BTC/USDT",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        price=1.0,
+        purpose=OrderPurpose.ENTRY,
     )
     with Session(engine) as db:
         for run_id, price in (("r1", 1.0), ("r2", 2.0)):
@@ -794,6 +818,7 @@ def test_real_pipeline_strategy_crash_and_lookahead_abort_and_delete_run(
             kind="simulated",
             slippage=FlatPriceSlip(fraction=0.0),
             commission=FractionOfValueCommission(fraction=0.0),
+            order={"entry": {"kind": "market"}, "exit": {"kind": "market"}},
         )
     )
     exec_engine = ExecutionEngine(

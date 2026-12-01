@@ -6,6 +6,7 @@ from pathlib import Path
 
 import portfolio_analyser.review as review
 import pytest
+import yaml as pyyaml
 from click.testing import CliRunner
 from portfolio_analyser.main import cli
 from quant_core.enums import BarType
@@ -63,7 +64,37 @@ def _stub_get_bars(closes):
     return get_bars
 
 
-def _analyze(monkeypatch, tmp_path, closes, yaml=PORTFOLIO, actions=None):
+def source_args(tmp_path, text):
+    """A test's YAML (holdings, maybe transactions) as the account file and,
+    when it has transactions, the ledger file (M5)."""
+    data = pyyaml.safe_load(text)
+    account = {"kind": "yaml"}
+    account.update(
+        {
+            k: data[k]
+            for k in ("base_currency", "positions", "cash_balances")
+            if k in data
+        }
+    )
+    path = tmp_path / "account.yaml"
+    path.write_text(pyyaml.safe_dump(account))
+    args = ["--account", str(path)]
+    if "transactions" in data:
+        ledger = {"kind": "yaml"}
+        ledger.update(
+            {
+                k: data[k]
+                for k in ("base_currency", "benchmark", "transactions")
+                if k in data
+            }
+        )
+        path = tmp_path / "ledger.yaml"
+        path.write_text(pyyaml.safe_dump(ledger))
+        args += ["--ledger", str(path)]
+    return args
+
+
+def _analyze(monkeypatch, tmp_path, closes, yaml=PORTFOLIO, actions=None, files=None):
     monkeypatch.setattr(YFinanceMarketDataProvider, "get_bars", _stub_get_bars(closes))
     monkeypatch.setattr(
         YFinanceMarketDataProvider, "rate_limit", None
@@ -73,9 +104,8 @@ def _analyze(monkeypatch, tmp_path, closes, yaml=PORTFOLIO, actions=None):
         "get_corporate_actions",
         lambda self, symbol: (actions or {}).get(symbol, []),
     )
-    path = tmp_path / "portfolio.yaml"
-    path.write_text(yaml)
-    args = ["analyze", "--broker", "yaml", "--file", str(path), "--db-url", "sqlite://"]
+    sources = files if files is not None else source_args(tmp_path, yaml)
+    args = ["analyze", *sources, "--db-url", "sqlite://"]
     return CliRunner().invoke(cli, args, terminal_width=200)
 
 
@@ -156,15 +186,34 @@ def test_the_demo_ledger_reconciles_across_the_ypfd_split(monkeypatch, tmp_path)
         ex_date=datetime(2026, 8, 3, tzinfo=timezone.utc),
         ratio=10.0,
     )
-    demo = (APP_DIR / "examples" / "demo_ledger.yaml").read_text()
+    examples = APP_DIR / "examples"
+    demo = [
+        "--account",
+        str(examples / "demo_account.yaml"),
+        "--ledger",
+        str(examples / "demo_ledger.yaml"),
+    ]
     closes = {**CLOSES, "AAPL": 200.0}
 
     result = _analyze(
-        monkeypatch, tmp_path, closes, yaml=demo, actions={"YPFD.BA": [split]}
+        monkeypatch, tmp_path, closes, files=demo, actions={"YPFD.BA": [split]}
     )
     assert result.exit_code == 0, result.output
     assert "Reconciliation: OK" in result.output
     assert "cash break" not in result.output
 
-    without_split = _analyze(monkeypatch, tmp_path, closes, yaml=demo)
+    without_split = _analyze(monkeypatch, tmp_path, closes, files=demo)
     assert "quantity break YPF (ARS)" in without_split.output
+
+
+def test_every_example_file_loads_as_its_spec():
+    """The committed examples are the documented starting points (M5)."""
+    from quant_broker.build import load_account_spec, load_ledger_spec
+
+    examples = APP_DIR / "examples"
+    for path in examples.glob("*_account.yaml"):
+        load_account_spec(path)
+    for path in examples.glob("*_ledger.yaml"):
+        load_ledger_spec(path)
+    review.load_what_if(examples / "what_if.yaml")
+    assert len(list(examples.glob("*_account.yaml"))) == 2

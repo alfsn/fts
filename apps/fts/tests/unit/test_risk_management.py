@@ -8,6 +8,7 @@ import pytest
 from quant_core.enums import (
     AssetType,
     Geography,
+    OrderPurpose,
     OrderSide,
     OrderStatus,
     PositionStatus,
@@ -143,6 +144,7 @@ class TestPortfolio:
             side=OrderSide.BUY,
             quantity=100,
             price=0.5,
+            purpose=OrderPurpose.ENTRY,
         )
         base_portfolio.add_open_order("ORDER_123", order)
         assert "ORDER_123" in base_portfolio._open_orders
@@ -161,6 +163,7 @@ class TestPortfolio:
             side=OrderSide.BUY,
             quantity=100,
             price=0.5,
+            purpose=OrderPurpose.ENTRY,
         )
         base_portfolio.add_open_order("ORDER_123", order)
         state = base_portfolio.get_state({})
@@ -178,6 +181,7 @@ class TestPortfolio:
             side=OrderSide.BUY,
             quantity=200,
             price=0.5,
+            purpose=OrderPurpose.ENTRY,
         )
         base_portfolio.add_open_order("ORDER_123", order)
 
@@ -207,6 +211,7 @@ class TestPortfolio:
             side=OrderSide.SELL,
             quantity=100,
             price=0.6,
+            purpose=OrderPurpose.EXIT,
         )
         base_portfolio.add_open_order("ORDER_123", order)
 
@@ -241,6 +246,7 @@ class TestPortfolio:
             side=OrderSide.BUY,
             quantity=100,
             price=0.6,
+            purpose=OrderPurpose.ENTRY,
         )
         base_portfolio.add_open_order("ORDER_123", order)
 
@@ -280,6 +286,7 @@ class TestPortfolio:
             side=OrderSide.SELL,
             quantity=100,
             price=0.7,
+            purpose=OrderPurpose.EXIT,
         )
         base_portfolio.add_open_order("ORDER_123", order)
 
@@ -307,6 +314,7 @@ class TestPortfolio:
             side=OrderSide.BUY,
             quantity=100,
             price=0.5,
+            purpose=OrderPurpose.ENTRY,
         )
         base_portfolio.add_open_order("ORDER_123", order)
 
@@ -459,6 +467,7 @@ class TestRiskManager:
         # Size = 100 / 0.51 = 196.078...
         assert order.quantity == pytest.approx(100.0 / 0.51)
         assert order.price == 0.51
+        assert order.purpose == OrderPurpose.ENTRY  # nothing held: it opens
 
     def test_process_signal_success_sell(
         self, mock_portfolio, fixed_sizer, mock_sell_signal, market_data_map
@@ -501,6 +510,7 @@ class TestRiskManager:
         assert order.side == OrderSide.SELL
         assert order.quantity == 100
         assert order.price == 0.49  # Best bid from market_data_map fixture
+        assert order.purpose == OrderPurpose.EXIT
 
     # --- Direct tests for _passes_risk_checks ---
 

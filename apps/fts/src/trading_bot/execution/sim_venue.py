@@ -5,21 +5,24 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from quant_broker.interfaces import Venue
 from quant_core.enums import OrderSide
 from quant_core.models import BarData
 
 from ..core.enums import OrderStatus
 from ..core.schemas import ExecutionResult, IngestionEngineOutput, OrderRequest
-from .abc import BaseExecutionHandler
 from .spec import SimVenueSpec
 
 logger = logging.getLogger(__name__)
 
 
-class SimVenue(BaseExecutionHandler):
+class SimVenue(Venue):
     """A simulated venue: an order queued on bar n fills in full at the price
     point ``fill`` (bar n + ``fill.offset``, its open or close), made worse by
-    the slippage, and pays the commission (``ExecutionResult.fees``). The fill
+    the slippage, and pays the commission (``ExecutionResult.fees``). An
+    order whose style (``spec.order``, by its purpose) doesn't fill at that
+    slipped price, a limit gapped past, is CANCELLED with nothing filled, as
+    an unfilled auction order is at a broker. The fill
     is stamped when that price traded (``PricePoint.time``): a close fill at
     the last instant of the bar's period. A close fill needs bars with an
     interval; a bar without one is refused when it arrives, before any order
@@ -51,10 +54,6 @@ class SimVenue(BaseExecutionHandler):
     @property
     def is_simulated(self) -> bool:
         return True
-
-    def venue_record(self) -> dict:
-        """The full fill rules, as saved on the run card."""
-        return self._spec.model_dump(mode="json")
 
     def buy_cost(self, quantity: float, price: float) -> float:
         """The order's value at ``price`` made worse by the slippage, plus the
@@ -154,6 +153,22 @@ class SimVenue(BaseExecutionHandler):
             fill = self._spec.fill
             base_price = getattr(bar, fill.field)
             price = self._spec.slippage.apply(order.side, base_price)
+            style = self._spec.order.style(order.purpose)
+            if not style.fills(order.side, order.price, price):
+                self._order_results[order_id] = ExecutionResult(
+                    order_id=order_id,
+                    status=OrderStatus.CANCELLED,
+                    filled_quantity=0.0,
+                    avg_price=0.0,
+                    timestamp=fill.time(bar),
+                    order_type=order.order_type,
+                )
+                self._pending_orders.pop(order_id)
+                logger.info(
+                    f"[SimVenue] Order {order_id} not filled: {price:.4f} is past "
+                    f"its {style.kind} limit (reference {order.price:.4f})."
+                )
+                continue
             fees = self._spec.commission.commission(order.quantity, price)
             self._order_results[order_id] = ExecutionResult(
                 order_id=order_id,

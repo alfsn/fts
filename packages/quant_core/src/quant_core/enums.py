@@ -37,6 +37,14 @@ class OrderSide(str, Enum):
     SELL = "sell"
 
 
+class OrderPurpose(str, Enum):
+    """Whether an order opens/adds to a position or only reduces it (M5):
+    the venue picks the entry or the exit order style."""
+
+    ENTRY = "entry"
+    EXIT = "exit"
+
+
 class OrderStatus(str, Enum):
     PENDING = "pending"
     OPEN = "open"

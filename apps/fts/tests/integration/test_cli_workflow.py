@@ -201,6 +201,7 @@ def test_full_cli_workflow(isolated_cli_env):
             "kind": "simulated",
             "slippage": {"kind": "flat", "fraction": 0.0},
             "commission": {"kind": "fraction_of_value", "fraction": 0.001},
+            "order": {"entry": {"kind": "market"}, "exit": {"kind": "market"}},
         },
         "loop_driver": {
             "class_path": "trading_bot.core.loop.HistoricalReplayLoop",

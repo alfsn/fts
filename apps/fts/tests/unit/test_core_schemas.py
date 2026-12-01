@@ -6,6 +6,7 @@ from quant_core.enums import (
     AlertSeverity,
     AssetType,
     Geography,
+    OrderPurpose,
     OrderSide,
     OrderStatus,
     SignalType,
@@ -122,6 +123,7 @@ def valid_order_request() -> OrderRequest:
         side=OrderSide.SELL,
         quantity=25.0,
         price=0.75,
+        purpose=OrderPurpose.EXIT,
     )
 
 
@@ -437,6 +439,7 @@ def test_order_request_valid():
         side=OrderSide.BUY,
         quantity=100.0,
         price=0.65,
+        purpose=OrderPurpose.ENTRY,
     )
     assert req.quantity == 100.0
     assert req.price == 0.65
@@ -451,6 +454,7 @@ def test_order_request_invalid():
             side=OrderSide.BUY,
             quantity=0,
             price=0.5,
+            purpose=OrderPurpose.ENTRY,
         )
 
     # Test price constraint (gt=0)
@@ -460,6 +464,7 @@ def test_order_request_invalid():
             side=OrderSide.BUY,
             quantity=10,
             price=0,
+            purpose=OrderPurpose.ENTRY,
         )
 
 

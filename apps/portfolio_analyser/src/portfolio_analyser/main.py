@@ -1,12 +1,8 @@
+from pathlib import Path
+
 import click
 from portfolio_analyser import review
 from quant_core.models import MissingFXRateError
-from quant_data.providers.brokers import (
-    IBKRConnector,
-    InviuConnector,
-    IOLConnector,
-    LocalYamlConnector,
-)
 
 
 @click.group()
@@ -15,62 +11,64 @@ def cli():
     pass
 
 
-def _broker_options(command):
-    """`--broker`, `--file` and `--db-url`, shared by analyze and client-review."""
-    for option in reversed(
-        [
-            click.option(
-                "--broker",
-                type=click.Choice(["ibkr", "inviu", "iol", "yaml"]),
-                required=True,
-                help="Where the portfolio comes from. ibkr, inviu and iol are "
-                "mocks (fixed fake data); use yaml.",
-            ),
-            click.option(
-                "--file",
-                "file_path",
-                default="portfolio.yaml",
-                help="Path to YAML file when broker=yaml",
-            ),
-            click.option(
-                "--db-url",
-                envvar="MARKET_CACHE_URL",
-                default=None,
-                help="Market-data cache URL (default: the workspace cache shared "
-                "with fts, quant_data.db.cache_url)",
-            ),
-        ]
-    ):
-        command = option(command)
-    return command
+def _source_options(ledger_required):
+    """`--account`, `--ledger` and `--db-url` (M5): where the holdings and the
+    history come from, and the price cache."""
+
+    def decorate(command):
+        for option in reversed(
+            [
+                click.option(
+                    "--account",
+                    "account_path",
+                    required=True,
+                    help="Account file: `kind: yaml` (positions, cash) or a "
+                    "broker's settings (`kind: ibkr`). See examples/.",
+                ),
+                click.option(
+                    "--ledger",
+                    "ledger_path",
+                    # No explicit default: click 8.5 counts default=None as
+                    # a value, and `required` would never fire.
+                    required=ledger_required,
+                    help="Ledger file (`kind: yaml`, transactions), reconciled "
+                    "against the account's holdings."
+                    + ("" if ledger_required else " Optional."),
+                ),
+                click.option(
+                    "--db-url",
+                    envvar="MARKET_CACHE_URL",
+                    default=None,
+                    help="Market-data cache URL (default: the workspace cache shared "
+                    "with fts, quant_data.db.cache_url)",
+                ),
+            ]
+        ):
+            command = option(command)
+        return command
+
+    return decorate
 
 
-def _connector(broker, file_path):
-    return {
-        "ibkr": IBKRConnector,
-        "inviu": InviuConnector,
-        "iol": IOLConnector,
-        "yaml": lambda: LocalYamlConnector(file_path=file_path),
-    }[broker]()
+def _load(account_path, ledger_path):
+    try:
+        return review.load_portfolio(account_path, ledger_path)
+    except Exception as e:
+        raise click.ClickException(f"Error reading the account or ledger: {e}") from e
 
 
 @cli.command()
-@_broker_options
-def analyze(broker, file_path, db_url):
-    """Analyze a portfolio from a broker, valued at the latest market close."""
+@_source_options(ledger_required=False)
+def analyze(account_path, ledger_path, db_url):
+    """Analyze an account's holdings, valued at the latest market close."""
     from rich.console import Console
     from rich.panel import Panel
     from rich.table import Table
 
     console = Console()
-    console.print(
-        f"[bold blue]Analyzing portfolio from {broker.upper()}...[/bold blue]"
-    )
+    console.print(f"[bold blue]Analyzing the account in {account_path}...[/bold blue]")
 
-    try:
-        portfolio = _connector(broker, file_path).get_portfolio()
-    except Exception as e:
-        raise click.ClickException(f"Error fetching portfolio: {e}") from e
+    portfolio = _load(account_path, ledger_path)
 
     closes, actions = review.prepare_history(portfolio, db_url)
     console.print(history_table(review.history_rows(portfolio, closes)))
@@ -159,12 +157,12 @@ def history_table(rows):
 
 
 @cli.command()
-@_broker_options
+@_source_options(ledger_required=True)
 @click.option(
     "--benchmark",
     "benchmark_symbol",
     default=None,
-    help="Benchmark symbol in USD (default: the YAML's `benchmark:`, else SPY).",
+    help="Benchmark symbol in USD (default: the ledger's `benchmark:`, else SPY).",
 )
 @click.option(
     "--risk-free-rate",
@@ -194,8 +192,8 @@ def history_table(rows):
     help="Last day of the review window. Default: the valuation date.",
 )
 def client_review(
-    broker,
-    file_path,
+    account_path,
+    ledger_path,
     db_url,
     benchmark_symbol,
     risk_free_rate,
@@ -212,11 +210,10 @@ def client_review(
     from rich.console import Console
 
     console = Console()
-    console.print(f"[bold blue]Generating client review for {broker}...[/bold blue]")
-    try:
-        portfolio = _connector(broker, file_path).get_portfolio()
-    except Exception as e:
-        raise click.ClickException(f"Error fetching portfolio: {e}")
+    console.print(
+        f"[bold blue]Generating the client review of {ledger_path}...[/bold blue]"
+    )
+    portfolio = _load(account_path, ledger_path)
 
     try:
         result = review.prepare_review(
@@ -238,7 +235,7 @@ def client_review(
     _print_breaks(console, result.snapshot.breaks)
     for warning in result.warnings:
         console.print(f"[yellow]{warning}[/yellow]")
-    output_file = f"client_review_{broker}.html"
+    output_file = f"client_review_{Path(ledger_path).stem}.html"
     write_report(
         backward_analytics_figures(
             result.values,
@@ -275,7 +272,6 @@ def client_review(
 def what_if(spec_path, db_url):
     """Backtest target weights: rebalance on a schedule, pay slippage and
     commission, book dividends, and report like client-review (A1)."""
-    from pathlib import Path
 
     from portfolio_analyser.visualization.plot_factory import (
         backward_analytics_figures,

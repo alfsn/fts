@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
+from quant_broker.interfaces import Venue
 from quant_core.enums import (
     AssetType,
     Geography,
@@ -22,7 +23,6 @@ from trading_bot.core.schemas import (
     PriceLevel,
     TradeSignal,
 )
-from trading_bot.execution.abc import BaseExecutionHandler
 from trading_bot.execution.engine import ExecutionEngine
 from trading_bot.risk_management.manager import RiskManager
 from trading_bot.risk_management.portfolio import Portfolio
@@ -64,8 +64,8 @@ def in_memory_db_session() -> Session:
 
 @pytest.fixture
 def mock_handler() -> MagicMock:
-    """Mocks the BaseExecutionHandler."""
-    handler = MagicMock(spec=BaseExecutionHandler)
+    """Mocks the Venue."""
+    handler = MagicMock(spec=Venue)
     handler.market_name.value = "mock_market"
     handler.buy_cost.side_effect = lambda quantity, price: quantity * price
     return handler

@@ -4,7 +4,7 @@ import time
 from unittest.mock import MagicMock
 
 import pytest
-from quant_core.enums import OrderSide, OrderStatus
+from quant_core.enums import OrderPurpose, OrderSide, OrderStatus
 from quant_core.models import ExecutionResult, OrderRequest
 from trading_bot.core.loop import RealTimePollingLoop
 from trading_bot.core.pipeline import TradingPipeline
@@ -24,6 +24,7 @@ def test_portfolio_accounting_long_reduce():
         side=OrderSide.BUY,
         quantity=10.0,
         price=100.0,
+        purpose=OrderPurpose.ENTRY,
     )
     buy_result = ExecutionResult(
         order_id="order-1",
@@ -46,6 +47,7 @@ def test_portfolio_accounting_long_reduce():
         side=OrderSide.SELL,
         quantity=5.0,
         price=120.0,
+        purpose=OrderPurpose.EXIT,
     )
     sell_result = ExecutionResult(
         order_id="order-2",
@@ -76,6 +78,7 @@ def test_portfolio_accounting_short_reduce():
         side=OrderSide.SELL,
         quantity=10.0,
         price=100.0,
+        purpose=OrderPurpose.EXIT,
     )
     short_result = ExecutionResult(
         order_id="order-1",
@@ -98,6 +101,7 @@ def test_portfolio_accounting_short_reduce():
         side=OrderSide.BUY,
         quantity=5.0,
         price=80.0,
+        purpose=OrderPurpose.ENTRY,
     )
     cover_result = ExecutionResult(
         order_id="order-2",
@@ -128,6 +132,7 @@ def test_portfolio_accounting_long_flip():
         side=OrderSide.BUY,
         quantity=10.0,
         price=100.0,
+        purpose=OrderPurpose.ENTRY,
     )
     buy_result = ExecutionResult(
         order_id="order-1",
@@ -145,6 +150,7 @@ def test_portfolio_accounting_long_flip():
         side=OrderSide.SELL,
         quantity=15.0,
         price=120.0,
+        purpose=OrderPurpose.EXIT,
     )
     flip_result = ExecutionResult(
         order_id="order-2",
@@ -170,7 +176,11 @@ def test_portfolio_accounting_long_flip_to_larger_short():
 
     # 1. Buy 10 shares at $100 with $10 fee
     buy_order = OrderRequest(
-        instrument_id="BTC-USD", side=OrderSide.BUY, quantity=10.0, price=100.0
+        instrument_id="BTC-USD",
+        side=OrderSide.BUY,
+        quantity=10.0,
+        price=100.0,
+        purpose=OrderPurpose.ENTRY,
     )
     portfolio.add_open_order("order-1", buy_order)
     portfolio.update_order_status(
@@ -186,7 +196,11 @@ def test_portfolio_accounting_long_flip_to_larger_short():
 
     # 2. Sell 25 shares at $120 with $25 fee -> flips to -15 at cost_basis $120
     flip_order = OrderRequest(
-        instrument_id="BTC-USD", side=OrderSide.SELL, quantity=25.0, price=120.0
+        instrument_id="BTC-USD",
+        side=OrderSide.SELL,
+        quantity=25.0,
+        price=120.0,
+        purpose=OrderPurpose.EXIT,
     )
     portfolio.add_open_order("order-2", flip_order)
     portfolio.update_order_status(

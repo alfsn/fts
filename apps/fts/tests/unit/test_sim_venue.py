@@ -4,10 +4,12 @@ from unittest.mock import MagicMock, PropertyMock
 import pytest
 import yaml
 from pydantic import ValidationError
+from quant_broker.interfaces import Venue
 from quant_core.enums import (
     AssetType,
     BarType,
     Geography,
+    OrderPurpose,
     OrderSide,
     OrderStatus,
     OrderType,
@@ -24,8 +26,7 @@ from trading_bot.core.schemas import (
     OrderRequest,
     TradeSignal,
 )
-from trading_bot.execution.abc import BaseExecutionHandler
-from trading_bot.execution.build import build_venue
+from trading_bot.execution.build import build_venue, venue_record
 from trading_bot.execution.engine import ExecutionEngine
 from trading_bot.execution.spec import SimVenueSpec
 from trading_bot.risk_management.manager import RiskManager
@@ -57,6 +58,7 @@ def venue(offset=1, slippage=0.0, commission=0.0, field="open"):
             fill={"field": field, "offset": offset},
             slippage=FlatPriceSlip(fraction=slippage),
             commission=FractionOfValueCommission(fraction=commission),
+            order={"entry": {"kind": "market"}, "exit": {"kind": "market"}},
         )
     )
 
@@ -84,14 +86,83 @@ def tick(i, open_, close, interval="5m"):
     )
 
 
-def order(side=OrderSide.BUY, quantity=10.0):
+def order(side=OrderSide.BUY, quantity=10.0, purpose=OrderPurpose.ENTRY):
     return OrderRequest(
         instrument_id="GGAL",
         side=side,
         quantity=quantity,
         price=100.0,
         order_type=OrderType.MARKET,
+        purpose=purpose,
     )
+
+
+LIMITED_ENTRIES = {
+    "entry": {"kind": "limit", "collar": 0.02},
+    "exit": {"kind": "market"},
+}
+
+
+def limited(slippage=0.0):
+    return build_venue(
+        SimVenueSpec(
+            kind="simulated",
+            slippage=FlatPriceSlip(fraction=slippage),
+            commission=FractionOfValueCommission(fraction=0.0),
+            order=LIMITED_ENTRIES,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "next_open,slippage,status",
+    [
+        (101.0, 0.0, OrderStatus.FILLED),
+        (103.0, 0.0, OrderStatus.CANCELLED),  # gapped past 102
+        (101.5, 0.01, OrderStatus.CANCELLED),  # 101.5 slipped to 102.515: past it
+    ],
+)
+def test_an_entry_limit_fills_only_inside_its_collar(next_open, slippage, status):
+    sim = limited(slippage)
+    order_id = sim.execute_order(order()).order_id
+    sim.on_tick(tick(1, next_open, next_open))
+    result = sim.get_order_status(order_id)
+    assert result.status == status
+    assert result.filled_quantity == (10.0 if status == OrderStatus.FILLED else 0.0)
+
+
+def test_an_exit_uses_the_exit_style_and_gets_out_on_a_gap():
+    sim = limited()
+    order_id = sim.execute_order(
+        order(side=OrderSide.SELL, purpose=OrderPurpose.EXIT)
+    ).order_id
+    sim.on_tick(tick(1, 80.0, 80.0))  # a 20% gap down
+    assert sim.get_order_status(order_id).status == OrderStatus.FILLED
+
+
+def test_a_broker_record_leaves_out_the_connection():
+    from pydantic import TypeAdapter
+    from trading_bot.execution.spec import VenueSpec
+
+    spec = TypeAdapter(VenueSpec).validate_python(
+        {
+            "kind": "ibkr",
+            "port": 7497,
+            "client_id": 1,
+            "account": "DU999",
+            "currency": "USD",
+            "fill": {"field": "open", "offset": 1},
+            "order": LIMITED_ENTRIES,
+            "commission": {"kind": "fraction_of_value", "fraction": 0.0},
+        }
+    )
+    assert set(venue_record(spec)) == {
+        "kind",
+        "fill",
+        "order",
+        "commission",
+        "currency",
+    }
 
 
 @pytest.mark.parametrize(
@@ -109,10 +180,11 @@ def test_a_fill_is_an_open_or_close_at_least_one_bar_later(fill):
             fill=fill,
             slippage=FlatPriceSlip(fraction=0.0),
             commission=FractionOfValueCommission(fraction=0.0),
+            order={"entry": {"kind": "market"}, "exit": {"kind": "market"}},
         )
 
 
-class FakeBroker(BaseExecutionHandler):
+class FakeBroker(Venue):
     """A plugin venue for the test below."""
 
     market_name = "fake"
@@ -144,7 +216,7 @@ def test_a_plugin_venue_is_loaded_and_its_params_stay_off_the_card():
     )
     broker = build_venue(task.venue)
     assert broker.api_key == "secret"
-    assert broker.venue_record() == {
+    assert venue_record(task.venue) == {
         "kind": "plugin",
         "class_path": "tests.unit.test_sim_venue.FakeBroker",
     }
@@ -155,6 +227,7 @@ kind: simulated
 fill: {{field: {field}, offset: 1}}
 slippage: {{kind: flat, fraction: 0.0}}
 commission: {{kind: fraction_of_value, fraction: 0.0}}
+order: {{entry: {{kind: market}}, exit: {{kind: market}}}}
 """
 
 
@@ -188,6 +261,7 @@ def test_fill_defaults_to_next_bar_open():
         kind="simulated",
         slippage=FlatPriceSlip(fraction=0.0),
         commission=FractionOfValueCommission(fraction=0.0),
+        order={"entry": {"kind": "market"}, "exit": {"kind": "market"}},
     )
     assert (spec.fill.field, spec.fill.offset) == ("open", 1)
 

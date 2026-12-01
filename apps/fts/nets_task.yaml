@@ -21,6 +21,9 @@ sizing_strategy:
 # Where orders go (M4). `kind: simulated` is the simulator and its fill rules;
 # a handler loaded by class path is
 #   venue: {kind: plugin, class_path: "...", params: {...}}
+# an IBKR paper account (M5; TWS running with the API enabled, live runs only)
+#   venue: {kind: ibkr, port: 7497, client_id: 1, currency: USD,
+#           fill: {field: open, offset: 1}, order: {...}, commission: {...}}
 venue:
   kind: simulated
   # A signal on bar t fills at bar t+1's open (the default if left out). The
@@ -37,6 +40,12 @@ venue:
     # per_share: 0.005
     # min_per_order: 1.00
     # max_fraction_of_value: 0.01
+  # Order styles (M5), one for entries and one for exits. A limit,
+  # {kind: limit, collar: 0.02}, fills only within 2% of the signal's close
+  # (an auction limit order at a broker); a gap past it is no trade.
+  order:
+    entry: {kind: market}
+    exit: {kind: market}
 loop_driver:
   class_path: "trading_bot.core.loop.HistoricalReplayLoop"
   params:
