@@ -34,8 +34,14 @@ def build_venue(spec: VenueSpec, run_fill: RunFill) -> Venue:
     for ``kind: simulated`` (given the fill's price point), a connected
     broker venue for a broker's kind (given its event), the loaded class for
     ``kind: plugin``. A venue whose class doesn't list the run's fill event is
-    refused first, before a broker connects (F1-D10). The runner, the
-    backtests and the sweep all get theirs here."""
+    refused first, before a broker connects (F1-D10), and a run without a
+    model runs on the simulator only (F1-D4). The runner, the backtests and
+    the sweep all get theirs here."""
+    if run_fill.source == "default" and not isinstance(spec, SimVenueSpec):
+        raise RunFillError(
+            f"A run without a model runs on the simulator only, not on a "
+            f"`kind: {spec.kind}` venue."
+        )
     if isinstance(spec, SimVenueSpec):
         _check_event(SimVenue, run_fill)
         return SimVenue(spec, run_fill.fill)

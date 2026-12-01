@@ -74,17 +74,15 @@ class DataIngestionEngine:
         # 1. Get timestamp
         timestamp = self.now()
 
-        # 2. Fetch all market data, finished bars only
-        market_data_list: List[MarketData] = [
-            md.model_copy(
-                update={
-                    "recent_bars": [
-                        b for b in md.recent_bars if bar_closed(b, timestamp)
-                    ]
-                }
-            )
-            for md in self._fetch_market_data()
-        ]
+        # 2. Fetch all market data, finished bars only. An instrument whose
+        # bars are all still in progress is left out: with no bars it would
+        # pass as data that never has any, and be traded on every heartbeat.
+        market_data_list: List[MarketData] = []
+        for md in self._fetch_market_data():
+            closed = [b for b in md.recent_bars if bar_closed(b, timestamp)]
+            if md.recent_bars and not closed:
+                continue
+            market_data_list.append(md.model_copy(update={"recent_bars": closed}))
 
         # 3. Fetch all external data
         all_external_data: List[ExternalData] = self._fetch_external_data()

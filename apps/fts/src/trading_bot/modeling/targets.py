@@ -106,19 +106,24 @@ def resolve_run_fill(
     targets or bar sizes are refused: a run has one fill. A run without a
     model must state ``interval``; one with a model may, and it must be the
     model's."""
-    models = {(s.target, s.interval) for s in strategies if s.target is not None}
-    if len(models) > 1:
-        labels = sorted(f"{t.label} on {i}" for t, i in models)
-        raise RunFillError(f"The run's models differ in target or bar size: {labels}.")
-    if not models:
+    with_model = [s for s in strategies if s.target is not None]
+    if not with_model:
         if interval is None:
             raise RunFillError(
                 "A run without a model must state its bar size (`interval:` in the task)."
             )
         return run_fill(None, interval, override)
-    target, model_interval = models.pop()
-    if model_interval is None:
-        raise RunFillError(f"The model predicting {target.label} has no bar size.")
+    for s in with_model:
+        if s.interval is None:
+            raise RunFillError(
+                f"The model predicting {s.target.label} has no bar size."
+            )
+    # Bar sizes compare as durations: '1d' and '1D' are one size.
+    models = {(s.target, interval_to_timedelta(s.interval)) for s in with_model}
+    if len(models) > 1:
+        labels = sorted(f"{s.target.label} on {s.interval}" for s in with_model)
+        raise RunFillError(f"The run's models differ in target or bar size: {labels}.")
+    target, model_interval = with_model[0].target, with_model[0].interval
     if interval is not None and interval_to_timedelta(
         interval
     ) != interval_to_timedelta(model_interval):

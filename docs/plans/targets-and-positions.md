@@ -103,6 +103,7 @@ one small class behind one interface, so a new rule never changes the others.
 | P1-D8 | Before R2 (user): R2 accepts models on results the policy changes. |
 | P1-D9 | **Allocation cap on target exposure:** rewrite `RiskManager._passes_risk_checks` Check 4 around the post-trade absolute exposure (`abs(new_position_value) / total_equity <= max_allocation_per_market`), so exposure-reducing `SELL` orders on longs are never blocked and short positions cannot bypass the cap. |
 | P1-D10 | **Fix `KellyCriterionSizer` (keep, do not delete):** fix binary-contract sizing (SELL share count `amount_quote / (1 - price)`, signal-confidence semantics vs. `P(YES)`, and upper price guard `< 1.0`), and design bar-based continuous Kelly sizing for stocks/crypto (when `order_book` is `None`) with an explicit source for the risk-to-reward / payoff ratio (e.g. predicted return vs. EWMA volatility or stop/target levels). |
+| P1-D11 | **The current position counts open orders** (user, from the F1 review). The RiskManager trades the difference between the target and held + open orders (`Portfolio._open_orders`), so an order still waiting for its fill (a daily open-auction order sits open overnight) is not sent again on the next bar, and running the same bar twice gives the same target and no new order. `EverySignal` is not idempotent by design. |
 
 **Tests**
 - `UntilSignalFlips`: BUY, BUY, BUY gives one entry, not three.

@@ -9,16 +9,19 @@ from test_sim_venue import DETAILS, tick
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.core.schemas import BarData, IngestionEngineOutput, MarketData
 from trading_bot.data_ingestion.engine import DataIngestionEngine
+from trading_bot.strategy.engine import StrategyEngine
 
 T0 = datetime(2026, 12, 1, 14, 30, tzinfo=timezone.utc)
 
 
-def pipeline():
-    strategy = MagicMock()
-    strategy.process_data_tick.return_value = []
+def pipeline(*strategies):
+    strategies = strategies or (MagicMock(return_value=[]),)
+    for s in strategies:
+        s.name = "s"
+        s.evaluate.return_value = []
     return TradingPipeline(
         ingestion=MagicMock(),
-        strategy=strategy,
+        strategy=StrategyEngine(list(strategies)),
         risk=MagicMock(),
         execution=MagicMock(),
         portfolio=MagicMock(),
@@ -31,18 +34,30 @@ def test_the_strategy_runs_once_per_bar_and_orders_are_checked_every_heartbeat()
     p.execute_single_tick(db, ingestion_output=tick(0, 100.0, 100.0))
     empty = IngestionEngineOutput(timestamp=T0, market_data=[], external_data=[])
     p.execute_single_tick(db, ingestion_output=empty)
-    assert p.strategy.process_data_tick.call_count == 1
+    assert p.strategy.strategies[0].evaluate.call_count == 1
     assert p.execution.on_tick.call_count == 3
 
 
 def test_a_heartbeat_that_does_not_trade_still_records_the_bar():
     # A restart's first heartbeat: the bar it saw is not traded later either
     p, db = pipeline(), MagicMock()
+    evaluate = p.strategy.strategies[0].evaluate
     p.execute_single_tick(db, ingestion_output=tick(0, 100.0, 100.0), trade=False)
     p.execute_single_tick(db, ingestion_output=tick(0, 100.0, 100.0))
-    assert p.strategy.process_data_tick.call_count == 0
+    assert evaluate.call_count == 0
     p.execute_single_tick(db, ingestion_output=tick(1, 100.0, 100.0))
-    assert p.strategy.process_data_tick.call_count == 1
+    assert evaluate.call_count == 1
+
+
+def test_a_failed_strategy_retries_its_bar_and_the_others_do_not():
+    failing, working = MagicMock(), MagicMock()
+    p, db = pipeline(failing, working), MagicMock()
+    failing.evaluate.side_effect = [RuntimeError("onnx"), []]
+    p.execute_single_tick(db, ingestion_output=tick(0, 100.0, 100.0))
+    p.execute_single_tick(db, ingestion_output=tick(0, 100.0, 100.0))
+    p.execute_single_tick(db, ingestion_output=tick(0, 100.0, 100.0))
+    assert failing.evaluate.call_count == 2  # failed, retried, then handled
+    assert working.evaluate.call_count == 1
 
 
 def test_ingestion_drops_the_bar_still_trading():
@@ -74,3 +89,9 @@ def test_ingestion_drops_the_bar_still_trading():
     )
     bars = engine.fetch_all_data().market_data[0].recent_bars
     assert [b.timestamp for b in bars] == [T0 - timedelta(days=1)]
+    # Its only bar still trading: the instrument is left out, not passed on
+    # with no bars (which would run the strategy on every heartbeat)
+    provider.get_market_data.return_value = MarketData(
+        instrument_id="GGAL", details=DETAILS, recent_bars=[bar(T0)]
+    )
+    assert engine.fetch_all_data().market_data == []

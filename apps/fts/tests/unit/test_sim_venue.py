@@ -17,7 +17,7 @@ from quant_core.enums import (
 )
 from quant_core.fills import FlatPriceSlip, FractionOfValueCommission
 from quant_core.models import Instrument, TradFiDetails
-from quant_core.price_points import FillEvent, PricePoint
+from quant_core.price_points import FillEvent, PricePoint, TargetSpec
 from sqlalchemy.orm import Session
 from trading_bot.config import TaskConfig
 from trading_bot.core.schemas import (
@@ -55,6 +55,15 @@ DETAILS = Instrument(
 
 # A run on 5-minute bars without a model: it fills at the next open (F1).
 RUN = run_fill(None, "5m")
+
+
+def model_run(interval):
+    """A run whose model predicts open to open on ``interval`` bars."""
+    target = TargetSpec(
+        entry=PricePoint(field="open", offset=1),
+        exit=PricePoint(field="open", offset=2),
+    )
+    return run_fill(target, interval)
 
 
 def venue(offset=1, slippage=0.0, commission=0.0, field="open"):
@@ -223,7 +232,7 @@ def test_a_plugin_venue_is_loaded_and_its_params_stay_off_the_card():
             "params": {"api_key": "secret"},
         },
     )
-    broker = build_venue(task.venue, RUN)
+    broker = build_venue(task.venue, model_run("5m"))
     assert broker.api_key == "secret"
     assert venue_record(task.venue, RUN) == {
         "kind": "plugin",
@@ -253,14 +262,32 @@ def test_a_venue_is_refused_an_event_it_does_not_list():
         },
     )
     with pytest.raises(RunFillError, match="SilentBroker"):
-        build_venue(plugin.venue, RUN)
+        build_venue(plugin.venue, model_run("5m"))
     with pytest.raises(RunFillError, match="FakeBroker"):
         build_venue(
             plugin.venue.model_copy(
                 update={"class_path": "tests.unit.test_sim_venue.FakeBroker"}
             ),
-            run_fill(None, "1d"),  # an open auction
+            model_run("1d"),  # an open auction
         )
+
+
+def test_a_run_without_a_model_runs_on_the_simulator_only():
+    # F1-D4: the default fill is refused by a plugin or a broker, even one
+    # that lists its event.
+    plugin = TaskConfig(
+        name="plugin",
+        strategies=[],
+        sizing_strategy={"class_path": "x.Sizer"},
+        market_ids=["GGAL"],
+        venue={
+            "kind": "plugin",
+            "class_path": "tests.unit.test_sim_venue.FakeBroker",
+            "params": {"api_key": "secret"},
+        },
+    )
+    with pytest.raises(RunFillError, match="simulator only"):
+        build_venue(plugin.venue, RUN)
 
 
 VENUE_YAML = """
