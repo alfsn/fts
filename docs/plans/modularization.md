@@ -32,7 +32,7 @@ For each decision: who knows it today, and who should?
 | How IC and its uncertainty are computed | `plugins/nets/training/evaluator.py` | `quant_core.analytics.forecast` (R1) |
 | How experiments are split, searched, scored, accepted | sweep runner, orchestrator, hparam search (overlapping) | one experiment loop (R2) |
 | How models are trained (framework-free parts) | `plugins/nets` | `trading_bot.modeling` (M8) |
-| The IBKR API | `quant_data` brokers (fake) + fts execution handlers | `quant_broker` (M5) |
+| The broker APIs | `quant_data` brokers (fake) + fts execution handlers | `quant_broker` (M5) |
 | Where live state lives | fts `Portfolio` + DB, no reconcile | live book + `ledger.reconcile` (M6) |
 
 ## Decisions
@@ -40,7 +40,7 @@ For each decision: who knows it today, and who should?
 | # | Decision |
 |---|---|
 | D1 | No big rewrite and no NautilusTrader. Incremental stacked PRs. |
-| D2 | Order: workbench first (W1, W2, M1, M2, W3, W4), then M3, M4, R1, M8, R2 (M8 moved before R2, 2026-11-28), then the IBKR path (M5, M6, M7, M9). A1 any time after W2. No live trading is planned soon. |
+| D2 | Order: workbench first (W1, W2, M1, M2, W3, W4), then M3, M4, R1, M8, R2 (M8 moved before R2, 2026-11-28), then the IBKR path (M5, M5b, R3, M6, M7, M9). A1 any time after W2. No live trading is planned soon. |
 | D3 | **A live session is not a run.** Live trading is an append-only book of the fills IBKR reports. The broker is the source of truth. Live is compared with backtests through an on-demand shadow backtest, joined on the deployment ID. Backtests and live save the same **result shape** (transactions + equity + cash flows) but not the same storage or lifecycle. |
 | D4 | **One ID per deployment** = hash(code commit, model file, config). A retrained model is a new deployment. The UI groups deployments into a **strategy line** (strategy + config without the model). |
 | D5 | Default simulated fill = **next bar's open**. The fill price, slippage and commission are pluggable classes chosen in YAML. The commission model starts with the simplest (per share, IBKR fixed pricing: check the numbers on IBKR's site first). |
@@ -75,7 +75,9 @@ For each decision: who knows it today, and who should?
 | **R1** | Forecast maths in `quant_core` | `quant_core.analytics.forecast`: `rank_ic(pred, target)` (NaN when undefined), `ic_se_newey_west(pred, target, horizon)` built on the existing `hac_ols`, fold aggregates and their SE. A `ForecastMetrics` model (`extra="forbid"`, `min_obs`). `evaluator.py` calls these; its Pearson IC and `0.0` fallbacks go. | How IC and its SE are computed |
 | **R2** | One experiment loop | `ExperimentSpec` → builder → `run_experiment(spec)`. `search(base_spec, space, sampler, splitter, objective, aggregate, acceptance)` on Optuna, with the study name including a spec hash. Walk-forward folds, holdout scored once, candidate/rejected. Deletes `sweep_runner.py`, the duplicated parts of `orchestrator.py` and `hparam_search.py`, and `SweepSpec` (a sweep becomes a YAML with `sampler: grid`). Win rate comes from `quant_core` (closed round trips, NaN when none). One trainer builder from `trading_bot.modeling.get_trainer_and_config`: each family owns its config (sklearn/XGB never get an `NNTrainingConfig`), one constructor contract, no `inspect.signature` sniffing (M8-D11). No trainer calls `FeaturePipeline.fit` yet; R2 fits it per training fold ("Must verify before R2" item 1). Also folds in: `ModelRepository.promote_to_production` refuses a missing `.onnx` file before demoting production, `XGBoostTrainer` omits `early_stopping_rounds` when `len(X_val) == 0`, and `03_custom_backtest.ipynb` drops its unversioned local `.onnx` fallback. | How experiments are split, searched, scored and accepted |
 | **M8** | Generic training out of `nets` | Trainer registry, `BaseONNXModelTrainer` and the framework-free training base move to `trading_bot.modeling`, with the `ONNXPredictor`, the scorer and the selector interfaces. `nets` keeps the model families and architectures. A second ONNX family then plugs in a trainer only. [Design](#m8-design-generic-training-in-trading_botmodeling) | How models are trained |
-| **M5** | `quant_broker` package | `AccountReader` + `Venue` interfaces. The IBKR implementation via `ib_async`, plus the fake IBKR/IOL/Inviu readers and `LocalYamlConnector` moved from `quant_data`. The analyser uses `AccountReader` only. | The IBKR API |
+| **M5** | `quant_broker` package | `AccountReader`, `LedgerReader` and `Venue` interfaces; `BrokerVenue` holds the checks every broker shares; order styles (market, auction limit) per entry and exit in `quant_core.orders`, used by the simulator too. IBKR via `ib_async` (paper only); YAML account and ledger files with a `kind:`; the fake IBKR/IOL/Inviu readers and `--broker`/`--file` deleted. The analyser takes `--account` and `--ledger` and reconciles them. [Design](#m5-design-quant_broker) | The broker APIs |
+| **M5b** | Partial fills | A fill row per execution (`fill_id`), the Portfolio books each piece, the cash held shrinks as pieces fill; `SimVenue` and `BrokerVenue` report the pieces. Schema change (run tables reset). | How an order fills over time |
+| **R3** | Tradeable IC | Next to the IC on all bars: the IC on the bars where the strategy's order would have filled, and the fill rate. General: the strategy's selector turns predictions into BUY/SELL/HOLD, and the venue's own `order` styles answer `fills(side, reference, price)` per bar (`quant_core.orders`, the rule the simulator uses), so any style (market, limit, later stop or volume cap) gives its own tradeable set; no maths specific to one style. The metrics are `compute_forecast_metrics` on that subset (n and Newey-West SE shown, as R1). | What "tradeable" means |
 | **M6** | Live book | IBKR fills saved as `Transaction`s, append-only, tagged with `deployment_id` (IBKR `orderRef`). Reconcile on startup and every bar with `ledger.reconcile`. A quantity break stops trading (D8). Instruments with open orders are skipped. Also folds in: `ExecutionEngine._safe_portfolio_update` stops swallowing fill-mismatch `RuntimeError`s, `catalog_repository._count_rows` narrows `except Exception` to `OperationalError`, and `argentina/data_providers.py` logs failures instead of silent `return []`. | Where live state lives |
 | **M7** | IBKR paper | One deployment on a paper account, from YAML. | — |
 | **M9** | Shadow backtest + Live page | A workbench button re-runs a deployment over its live period, and the Live page overlays live vs shadow, grouped by strategy line. Also folds in: CLI backtests in `trading_bot/__main__.py` route through `BacktestEngine.run()` so they share `BacktestEquityLog`, `check_fills_match`, and crash cleanup. | — |
@@ -647,6 +649,180 @@ remainder, buys under a commission minimum, cost drag = booked costs, the replay
 cash, last value, deposit-only flows), postponement, a late listing, dividends net of withholding, value continuity
 across a split, `split_ratios` vs `adjust(SPLIT)`, the CLI report and the Workbench page.
 
+## M5 design: `quant_broker`
+
+> Written 2026-11-30 against `ce39d13` (A1). `ib_async` 2.1.0 (PyPI, 2025-12-08) API read from the installed
+> package: `IB.connect(host, port, clientId, timeout, readonly, account)`, `positions`, `accountValues`,
+> `placeOrder` → `Trade`, `cancelOrder`, `trades`, `fills` (each with `execution` and `commissionReport`),
+> `Order.orderRef`/`tif`/`lmtPrice`, `OrderStatus.DoneStates = {Filled, Cancelled, ApiCancelled, Inactive}`.
+
+**In plain words.** One new package, `quant_broker`, is the only code that talks to a broker. It offers three
+small interfaces, and a source implements the ones it can:
+
+- **`AccountReader`**: "what do I hold right now?" (positions + cash). It can't trade.
+- **`LedgerReader`**: "what happened, and when?" (deposits, trades, dividends: `Transaction`s).
+- **`Venue`**: "send this order and tell me how it went." fts trades this way.
+
+A YAML file is an `AccountReader` and a `LedgerReader`. IBKR (through `ib_async`) is an `AccountReader` and a
+`Venue` (paper accounts only). Later brokers (Schwab, IOL, IBKR Flex for history) plug into the same interfaces:
+nothing outside their own folder knows them. The fake IBKR, IOL and Inviu connectors are deleted.
+
+How an order is priced is one shared rule in `quant_core.orders`: a **market** order, or an **auction limit**
+order (fill at the open or close, but never worse than the last close ± a `collar`; no fill if the price gaps past
+it). Entries and exits each state their own style (e.g. limit entries, market exits, so an exit always gets out on a
+gap down). The simulator and every broker use the same rule, and every venue YAML states it, so a backtest misses the
+same trades that live trading would.
+
+The analyser reads two files, each with a `kind:`: an **account** (`kind: yaml` with positions and cash, or
+`kind: ibkr` with connection settings) and a **ledger** (`kind: yaml` with transactions). `--broker`/`--file` are
+gone. Real client files go in a git-ignored `private/` folder; working examples are committed.
+
+`client-review` can take the holdings live from a broker and the history from a YAML ledger
+(`--account examples/ibkr_paper_account.yaml --ledger private/x_ledger.yaml`). The existing reconcile then checks that the ledger adds
+up to what the broker holds, so a missing or mistyped trade stops the report.
+
+**What we found**
+- `quant_data.providers.brokers`: `BrokerConnector.get_portfolio() -> Portfolio`; `IBKRConnector`, `IOLConnector`,
+  `InviuConnector` return hard-coded holdings; `LocalYamlConnector` is real. Users: the analyser CLI
+  (`_connector`), `review.load_portfolio` (which the Workbench Portfolio page calls) and one analyser test.
+- fts's order side is `trading_bot.execution.abc.BaseExecutionHandler`: `execute_order`, `cancel_order`,
+  `get_order_status` (abstract), plus `market_name`, `is_simulated`, `fill`, `buy_cost` and `venue_record`. The
+  last one is run-card knowledge (fts), so it can't move into a shared package.
+- `OrderRequest`, `ExecutionResult`, `OrderSide`, `OrderStatus` and `OrderType` already live in `quant_core`, but
+  `trading_bot.core.enums` re-declares the three enums. They compare equal by value, so nothing breaks today, but
+  `Venue` needs one copy of each.
+- fts's `RiskManager` sends a LIMIT order (the `quant_core` default) at the sizer's price, the last close, with
+  **fractional shares**. `SimVenue` ignores the type and the price, and fills the full quantity at its `fill` price
+  point, whatever the gap.
+- The Portfolio books only `FILLED` (`update_order_status`), and `record_fill` keeps one fill row per
+  `(run_id, order_id)`. An order cancelled after a partial fill would lose its shares without a word.
+- IBKR sends the commission in a separate message that can arrive after the fill.
+- `client-review` needs `portfolio.transactions`; `build_snapshot` already reconciles a ledger against the snapshot
+  (`reconcile_snapshot` → `QuantityBreakError`), today both typed by hand in one file.
+- `ib_async` 2.1.0 requires `tzdata<2026`. The lock has 2026.4, but only pandas on Windows uses tzdata.
+
+**Decisions**
+
+| # | Decision |
+|---|---|
+| M5-D1 | `quant_broker` (new workspace package; imports `quant_core` only, plus `pyyaml`, and `ib_async` in `quant_broker.ibkr`). |
+| M5-D2 | Three interfaces (`quant_broker.interfaces`), each one question: `AccountReader.get_account() -> Account` (positions, cash, base currency, as-of time), `LedgerReader.get_ledger() -> Ledger` (base currency, transactions), `Venue` (orders). `Account` and `Ledger` are small `quant_core` models (`extra="forbid"`); `Portfolio` stays the analyser's combined view. |
+| M5-D3 | `Venue` = today's `BaseExecutionHandler` minus `venue_record`: `execute_order`, `cancel_order`, `get_order_status` (abstract), `market_name`, `is_simulated` (default False), `is_paper` (default False), `fill` (default None), `buy_cost`. `BaseExecutionHandler` is deleted; `SimVenue` and `PolymarketHandler` subclass `Venue`. `on_tick` stays `SimVenue`'s own (it takes an fts type). |
+| M5-D4 | **`BrokerVenue(Venue)`** (`quant_broker.broker_venue`) holds everything that is not broker-specific, once: round down to whole shares (below 1 share → `REJECTED`, no call), refuse a SELL larger than the broker's position (no accidental shorts), the limit price from `quant_core.orders`, our own order id (`fts-<uuid8>`, known before sending), refuse at connect an order style the broker doesn't support. A broker implements only translation: `_held(instrument)`, `_submit(id, side, quantity, style, limit)`, `_result(id)`, `_cancel(id)`, `is_paper`, `supports(style, fill)`. |
+| M5-D5 | **Order styles in `quant_core.orders`**, next to `fills`: `MarketOrder` (`kind: market`) and `LimitOrder` (`kind: limit`, `collar` > 0, a fraction). Each style answers one question, `fills(side, reference, price) -> bool` ("would this order fill if the auction prints `price`?"): market always, a limit when `price` is inside reference × (1 ± collar). `LimitOrder.limit_price(side, reference)` gives the broker its limit. The reference is `OrderRequest.price` (the sizer's price, the last close). A later style (stop, volume cap) is one more class with the same method; the simulator, the brokers and the tradeable IC (R3) only call `fills`. |
+| M5-D6 | **Every venue states `order: {entry: <style>, exit: <style>}`**, the simulator too, with no default (like its costs). An order is an entry or an exit: `OrderRequest.purpose` (`ENTRY`/`EXIT`, `quant_core`), set by the `RiskManager`, which already builds exits separately (its flat/exit path). `SimVenue`: at the fill bar it takes the `fill` price, applies the slippage, and fills only if the purpose's style `fills` at the slipped price; otherwise the order is `CANCELLED` (0 filled), like an unfilled auction order. The YAMLs (`nets_task.yaml`, `simulated_binance_spot.yaml`, the notebooks' specs) get `{entry: {kind: market}, exit: {kind: market}}` so today's results don't move; a limit is a deliberate change. |
+| M5-D7 | `trading_bot.execution.build.venue_record(spec)` builds the run card from the spec, not the venue: simulated = the full spec; plugin = kind + class path; a broker = kind, fill, order and commission, never its connection (host, port, client id, account, token names). The runner and `BacktestEngine` call it. |
+| M5-D8 | `trading_bot.core.enums` re-exports `OrderSide`, `OrderStatus` and `OrderType` from `quant_core.enums` (its copies go). The other duplicated enums are out of scope. |
+| M5-D9 | **Sources are specs, one per kind, in `quant_broker`** (`extra="forbid"`, a `kind` literal), the same pattern as fts's `venue:`. `AccountSpec` = `YamlAccount(kind: yaml, base_currency, positions, cash_balances)` \| `IBKRConnection(kind: ibkr, host=127.0.0.1, port=7497, client_id, account=None)` → `build_account_reader(spec)`. `LedgerSpec` = `YamlLedger(kind: yaml, base_currency, benchmark=None, transactions)` → `build_ledger_reader(spec)`. A secret is never a field: a broker that needs one (e.g. a token) names the env var that holds it, and its PR adds the `.env.example` line. M5 needs no secret (the IBKR API trusts the TWS login), so no `.env` file. A new source adds a spec class and one union entry. |
+| M5-D10 | **`kind: ibkr` in fts's `venue:`**: `IBKRVenueSpec` = `IBKRConnection` fields + `fill` (offset 1, open or close) + `order` + `commission` (an estimate used only by `buy_cost`; the real fee comes from IBKR) + `currency` (one per venue). `build_venue` connects and returns an `IBKRVenue`, so a bad port fails before the run row is written. Adding Schwab later = its spec class in `quant_broker` + one entry in fts's `VenueSpec` union + one `build_venue` branch. |
+| M5-D11 | **IBKR translation** (`quant_broker.ibkr`): `fill: open` → `tif=OPG` (market-on-open, or limit-on-open with `lmtPrice`); `fill: close` → `MOC` / `LOC`. Both trade in the exchange auction, which prints the official open/close that daily vendor bars record. The id goes in `Order.orderRef`; lookups go by `orderRef` across `ib.trades()`, so the id is known even if a send times out. `get_order_status` first lets `ib_async` process waiting messages (`ib.sleep(0)`). |
+| M5-D12 | **Status mapping** (one pure function per broker, `result_of(trade)`): still working, even partly filled → `OPEN`. Final with fills → `FILLED` for the **filled quantity** (fills are the truth, D19), avg price weighted over the fills, fees = sum of commission reports, timestamp = the last fill's execution time (UTC), but only once every fill has its commission report (otherwise `OPEN`, retried next tick). Final with no fills: `Cancelled`/`ApiCancelled` → `CANCELLED`, `Inactive` → `REJECTED`. A commission in a currency other than `currency` raises (loud every tick, never booked wrong). Unknown id → `KeyError` (as `SimVenue`). Booking each piece of a partial fill is the next PR (M5b). |
+| M5-D13 | **Paper only for now, for any broker**: the fts runner refuses a venue that is neither simulated nor `is_paper`. IBKR's `is_paper`: the account id starts with `D` (paper ids are `DU…`; checked in the smoke test). Existing guards still apply: no `HistoricalReplayLoop`, no dirty tree; backtests and sweeps accept only the simulator (M4). |
+| M5-D14 | **`IBKRAccountReader`** connects with `readonly=True` (IBKR refuses orders on that connection). Positions: `secType == "STK"` and long only (ETFs are `STK` at IBKR); anything else stops with an error listing the holdings (options' `avgCost` includes the multiplier, bonds are quoted in % of par). `cost_basis = avgCost` (per share, commissions included), `current_price = None` (the analyser prices from its cache at the as-of close, as for YAML). Cash: the `CashBalance` rows per currency, skipping IBKR's `BASE` total; `available = total`. A currency outside `quant_core.Currency` fails validation. |
+| M5-D15 | **YAML sources** (`quant_broker.yaml_file`, from the old `LocalYamlConnector`): `YamlAccountReader` and `YamlLedgerReader`, two files with a `kind: yaml` line. The demo is split: `examples/demo_account.yaml` (positions, cash) and `examples/demo_ledger.yaml` (base currency, benchmark, transactions). `apps/portfolio_analyser/portfolio.yaml` is deleted. New `examples/ibkr_paper_account.yaml` (`kind: ibkr`, port 7497, `client_id: 2`, no account id). |
+| M5-D16 | **Analyser**: `--broker` and `--file` are deleted (no back-compat). `analyze --account <file>`; `client-review --account <file> --ledger <file>` (both required). `review.combine(account, ledger)` builds the `Portfolio`: positions and cash from the account, transactions from the ledger. The report's base currency is the ledger's (the account's for `analyze`); the benchmark is `--benchmark`, else the ledger's `benchmark:`, else SPY. The existing `reconcile_snapshot` checks the ledger against the account: a quantity break stops the report, a cash break warns. The Workbench Portfolio page takes an account file and a ledger file (so it can read IBKR too, with no new code: it still calls `review` only). |
+| M5-D18 | **`private/` at the workspace root is git-ignored**, for real client accounts and ledgers and any spec with an account id. The examples stay committed in `examples/`. The `.db` files stay where they are: they are already ignored (`*.db`), disposable or regenerated, and their one default lives in `quant_data.db.cache` / fts's settings. |
+| M5-D17 | Tests use a **fake `IB`** (a small object with the methods above), passed in place of a connection. One opt-in test, `@pytest.mark.ibkr`, runs only when `IBKR_PAPER_PORT` is set: it reads the paper account, places one 1-share limit-on-open order far from the price and cancels it. |
+
+**Modules**
+
+| Where | Job |
+|---|---|
+| `quant_core.orders` | `MarketOrder`, `LimitOrder` (`fills`, `limit_price`), `OrderStyle` union, `OrderPolicy` (entry, exit) |
+| `quant_core.models` / `enums` | `OrderRequest.purpose`, `OrderPurpose` |
+| `quant_core.models` | `Account`, `Ledger` |
+| `quant_broker.interfaces` | `AccountReader`, `LedgerReader`, `Venue` |
+| `quant_broker.broker_venue` | `BrokerVenue` (the shared order checks) |
+| `quant_broker.yaml_file` | `YamlAccountReader`, `YamlLedgerReader` |
+| `quant_broker.build` | `AccountSpec`, `LedgerSpec`, `build_account_reader`, `build_ledger_reader` |
+| `quant_broker.ibkr.connection` | `IBKRConnection`, `connect(conn, readonly)` → `IB` |
+| `quant_broker.ibkr.reader` | `IBKRAccountReader` |
+| `quant_broker.ibkr.venue` | `IBKRVenueSpec` fields, `IBKRVenue(BrokerVenue)`, `result_of` |
+| `quant_data.providers.brokers` | deleted, with its test |
+| `trading_bot.execution` | `abc.py` deleted; `spec.py`: `order:` on `SimVenueSpec`, `IBKRVenueSpec` in the union; `build.py`: the `ibkr` branch and `venue_record(spec)`; `sim_venue.py`: the limit rule |
+| `portfolio_analyser.main` / `review` | `--account`, `--ledger`, `combine`; `--broker`/`--file` deleted |
+| `workbench.views.portfolio` | account + ledger file inputs |
+
+**Is anything IBKR-only outside `quant_broker.ibkr`?** No. Whole shares, the no-short check, the limit price, our
+order id, paper-only and the run card are shared (`BrokerVenue`, `quant_core.orders`, fts). The words `ibkr`/`IBKR`
+appear outside that folder only as the `kind` value in the two spec unions, in the docs and the YAML examples (text
+test). Two things may differ for the next broker and are already general: a secret (an env var name in its spec) and
+no paper account (Schwab's API may have none; unverified): the paper-only rule then blocks it until we decide to
+trade live.
+
+**Does each call do what we intend?**
+
+| Call | Intended | Verified |
+|---|---|---|
+| `IB.connect(..., readonly=True)` | the analyser can never place an order | parameter exists in 2.1.0 ✅; IBKR rejects orders on a read-only API session (smoke test) |
+| `IB.positions(account)` | holdings, per-share average cost | returns `Position(account, contract, position, avgCost)` ✅; `avgCost` × multiplier for options → refused (D14) |
+| `IB.accountValues(account)`, tag `CashBalance` | cash per currency | one row per currency plus a `BASE` total → skip `BASE` |
+| `Order(tif="OPG")`, `orderType="MOC"`/`"LOC"` | the open/close auction, as the backtest fill | IBKR order types; on-open orders must arrive before 09:28 ET. **Smoke test checks** that an on-close order sent after the close is accepted for the next session |
+| `Trade.fills[i].commissionReport` | fees per fill | can arrive after the fill: wait for every `execId` (D12) |
+| `Order.orderRef` | our own id | field exists ✅; kept by TWS across reconnects |
+| `reconcile_snapshot(portfolio, ...)` | ledger vs live holdings | already replays `transactions` with splits from the cache and compares with `positions` ✅; works unchanged on the combined `Portfolio` |
+| `ExecutionResult(status=fts OrderStatus.FILLED)` | one enum | the two enums compare equal by value today; D8 makes them the same object |
+
+**Quant pitfalls.**
+Handled:
+1. **Fill realism:** live orders trade in the same auction the backtest assumes (on-open/on-close), so the T1 target
+   check (`fill` vs the model's target) still holds live. A plain market order sent at the close would fill after
+   hours or at the first trade, not at the official open.
+2. **Limit orders that "touch":** a plain day limit can't be backtested honestly (a touch isn't a fill, and
+   which of high and low came first is unknown). The auction limit is decided by one known price, so the simulator
+   replays it exactly.
+3. **Adverse selection of limits:** limit orders miss the big gap moves. The simulator uses the same rule, so the
+   backtest misses them too instead of looking better than live. A missed order comes back `CANCELLED` with 0 shares:
+   the order row says so, the held cash is released, and the `RiskManager` sizes the next order from the Portfolio's
+   positions, so it knows it is still flat (or still holds) and re-signals on the next bar, as live would.
+4. **Stuck in a falling position:** exits have their own style, so an exit can be a market order that always gets
+   out on a gap down, while entries keep the limit's protection.
+5. **Fees:** real commissions from the broker, costs (not flows), never read before they arrive.
+6. **Partial fills:** a cancelled order's filled shares are booked, not dropped (D12); each piece is M5b.
+7. **Fractional shares:** rounded down explicitly; the booked quantity is what traded.
+8. **Accidental shorts and backtests sending live orders:** refused (D4, D13).
+9. **Valuation:** the reader never takes the broker's live mark; the analyser values everything at one as-of close.
+10. **Wrong assets valued as shares:** options, futures, bonds and shorts stop the report (D14).
+11. **A hand ledger that disagrees with the broker:** with `--ledger`, the replay must match the broker's holdings
+    (a quantity break stops the report), so a forgotten trade can't produce a wrong performance figure.
+12. **Time:** fills stamped at the execution time in UTC, not when we polled.
+13. **Credentials and identity:** no secret in a spec, and the run card never keeps the connection or account id.
+
+Known limits (documented, not fixed):
+1. Paper fills are optimistic (no real queue or impact), as in the plan's limit 1.
+2. Daily bars only: on-open/on-close is wrong for intraday bars. M7 adds the runner check that refuses a broker
+   venue on non-daily bars.
+3. A limit order that doesn't fill means no trade on that bar; the model's IC is still scored on every bar, so the
+   strategy captures less than the IC suggests. The run's cancelled orders show how often; R3 adds a tradeable IC.
+4. No reconnect: if TWS restarts or drops mid-run, calls fail and the engine logs them as failed orders (M6, M7).
+5. fts's Portfolio and the broker are not compared until M6, and a restarted bot starts flat (D19).
+6. `buy_cost` uses the close and the commission estimate; an opening gap inside the collar can cost more.
+7. One currency per venue. IBKR symbols with a space (`BRK B`) won't match the vendor's (`BRK-B`): use a YAML.
+8. No broker history yet (IBKR's API keeps days, not years): `--ledger` is a YAML file, one source per review.
+
+**Tests.** `fills` for each style, both sides, and `limit_price`; entry vs exit style picked by `purpose`; `SimVenue` with a limit (gap past the collar → cancelled, inside →
+filled at the slipped price) and with `market` (unchanged results); the `BrokerVenue` checks on a fake broker
+(rounding, 1-share minimum, no short, unsupported style refused); IBKR `result_of` (working, partial then cancelled,
+filled waiting for commission, inactive) and order translation (OPG / MOC / LOC, `lmtPrice`); the reader
+(positions, cash, `BASE`, non-stock refusal); `venue_record` leaves out the connection; paper-only refusal in the
+runner; `review.combine` (a quantity break stops it); the CLI and the Workbench page on the committed demo account + ledger
+(the documented commands), and every file in `examples/` loads as its spec; the opt-in paper smoke test.
+
+**Guards** (as in "Guards per PR"): `quant_broker` joins `root_packages` and the "shared packages never import an
+app" contract; `quant_broker` imports no workspace package but `quant_core`; `quant_core`/`quant_data`/`quant_ui`
+never import `quant_broker`; `ib_async` only in `quant_broker.ibkr` (every other root package and `quant_broker`'s
+other modules); `portfolio_analyser` never imports `quant_broker.interfaces.Venue`'s implementations
+(`quant_broker.broker_venue`, `quant_broker.ibkr.venue`). Text tests: no `BrokerConnector`, `IBKRConnector`,
+`IOLConnector`, `InviuConnector`, `LocalYamlConnector`, `BaseExecutionHandler`, `providers.brokers`, `--broker` or
+`--file` in code or user docs; no `ibkr`/`ib_async` in `trading_bot` or `portfolio_analyser` except the spec unions; every venue YAML has an
+`order:` block (the existing spec test).
+
+**Docs in this PR.** Analyser `HOW_TO_USE.md` and `README.md` (`--account`, `--ledger`, the examples, `private/`,
+TWS/Gateway must be running with the API enabled), root `.gitignore` (`private/`), root `README.md` (`quant_broker`; `quant_data` loses the
+brokers), `packages/quant_broker/README.md` (the three interfaces and how to add a broker), the Workbench caption,
+fts `QUANT_CLASS_OVERVIEW.md`, `nets_task.yaml` (`order:` and a commented `kind: ibkr` example), notebook 03's venue
+text, this plan's M5 rows, `BACKLOG.md`.
+
 ## Does each call do what we intend?
 
 | Call | Intended | Verified |
@@ -739,6 +915,6 @@ can't quietly undo it. A guard arrives **in the PR that makes it true**; adding 
 | R1 | Text test: no `corrcoef`, `spearmanr`, `pearsonr`, `.corr(` or `.corrwith(` in `trading_bot/` or `plugins/` (IC maths only in `quant_core`) | test |
 | R2 | `optuna` is imported only by the search module (`ignore_imports` lists nothing else); `sweep_runner`, `SweepSpec` and `run_model_backtest` don't exist (text test) | contract + test |
 | M8 | `trading_bot` never imports `nets`, `plugins` or `torch`, indirect imports included (core doesn't know the plugin); `trading_bot.modeling` never imports `torch`, `sklearn`, `xgboost`, `skl2onnx`, `onnxmltools`, `tensorboard` or `optuna` itself (`allow_indirect_imports`: `core.transforms` builds on sklearn); `trading_bot.modeling` joins the M1 contract's sources. Test (`tests/unit/test_spec_components.py`): every `class_path` in `specs/` and `nets_task.yaml` loads and every `model_type` is registered | contracts + test |
-| M5 | `quant_broker` may import `quant_core` only; `quant_core`/`quant_data`/`quant_ui` never import `quant_broker`; `ib_async` only in `quant_broker`'s IBKR module; `portfolio_analyser` imports the reader side only, never the `Venue` (order) module | contracts |
+| M5 | `quant_broker` may import `quant_core` only; `quant_core`/`quant_data`/`quant_ui` never import `quant_broker`; `ib_async` only in `quant_broker.ibkr`; `portfolio_analyser` never imports the order side (`quant_broker.broker_venue`, `quant_broker.ibkr.venue`). Text tests: the deleted connector and `BaseExecutionHandler` names are gone; no `ibkr` outside `quant_broker` except the spec unions; every venue YAML has `order:` | contracts + tests |
 | M6 | Only the live-book module imports the live-book tables; text test: the live book has no delete or update of fill rows (append-only) | contract + test |
 | A1 | `portfolio_analyser` still ↛ `trading_bot` (the W1 contract covers it; the what-if uses `quant_core` only); the workbench page goes through `review` (W3a contract) | — |

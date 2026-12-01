@@ -249,3 +249,7 @@ apps/fts/models/**/*.onnx
 
 # Git worktrees
 /worktrees/
+
+# Your own files (client ledgers, account files with ids): see private/README.md
+private/*
+!private/README.md
