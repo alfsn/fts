@@ -3,7 +3,7 @@
 from unittest.mock import MagicMock
 
 import pytest
-from trading_bot.core.loop import HistoricalReplayLoop, RealTimePollingLoop
+from trading_bot.core.loop import HistoricalReplayLoop, RealTimePollingLoop, check_loop
 from trading_bot.core.pipeline import TradingPipeline
 
 
@@ -62,3 +62,15 @@ def test_event_loop_run_kind_property():
 
     assert polling_loop.run_kind == "live"
     assert replay_loop.run_kind == "backtest"
+
+
+def test_a_loop_must_fit_the_models_bar_size():
+    """F1: a heartbeat longer than the bar, or a backtest reader of another
+    bar size, is refused; bar sizes compare as durations."""
+    check_loop(RealTimePollingLoop(interval_seconds=60), "1m")
+    with pytest.raises(ValueError, match="heartbeat"):
+        check_loop(RealTimePollingLoop(interval_seconds=61), "1m")
+    reader = MagicMock(interval="1D")
+    check_loop(HistoricalReplayLoop(data_reader=reader), "1d")
+    with pytest.raises(ValueError, match="reads 1D bars"):
+        check_loop(HistoricalReplayLoop(data_reader=reader), "30m")

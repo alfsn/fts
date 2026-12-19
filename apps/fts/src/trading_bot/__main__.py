@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
-from quant_core.intervals import interval_to_timedelta
 from quant_core.models import MarketDataRequest
 from trading_bot.config import PluginLoader, TaskConfig, settings
 from trading_bot.core.database import SessionLocal, init_db, init_market_cache
@@ -13,6 +12,7 @@ from trading_bot.core.loop import (
     BaseEventLoop,
     HistoricalReplayLoop,
     RealTimePollingLoop,
+    check_loop,
 )
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.data_ingestion.engine import DataIngestionEngine
@@ -115,21 +115,53 @@ def main() -> None:
 
         sizing_strategy = PluginLoader.instantiate(task_config.sizing_strategy)
 
-        # The fill comes from the model (F1): its target entry and bar size.
-        # Then the simulator from its fill rules, a broker (connects now, so a
-        # bad port fails before anything is saved), or a handler by class
-        # path; a venue that can't trade the fill's event is refused first.
+        # The fill comes from the model (F1): its target entry and bar size
         try:
             run_fill = resolve_run_fill(
                 strategies,
                 override=fill_override(task_config.venue),
                 interval=task_config.interval,
             )
+        except RunFillError as e:
+            logger.critical(f"CRITICAL CONFIG ERROR: {e}")
+            sys.exit(1)
+
+        # The loop driver (its kind names the run), checked before the venue
+        # is built, so a refused run never connects to a broker
+        if not task_config.loop_driver:
+            logger.critical("No loop_driver component configured in task YAML!")
+            sys.exit(1)
+
+        loop_driver = PluginLoader.instantiate(task_config.loop_driver)
+        if not isinstance(loop_driver, BaseEventLoop):
+            logger.critical(
+                f"Configured loop_driver '{task_config.loop_driver.class_path}' "
+                f"must inherit from BaseEventLoop!"
+            )
+            sys.exit(1)
+
+        if isinstance(loop_driver, RealTimePollingLoop) and not market_provider:
+            logger.critical(
+                "CRITICAL CONFIG ERROR: RealTimePollingLoop is configured, "
+                "but market_provider is missing! A live loop requires a market data provider."
+            )
+            sys.exit(1)
+
+        # Live polls bars of the model's size, a backtest reads them
+        try:
+            check_loop(loop_driver, run_fill.interval)
+        except ValueError as e:
+            logger.critical(f"CRITICAL CONFIG ERROR: {e}")
+            sys.exit(1)
+
+        # Then the simulator from its fill rules, a broker (connects now, so a
+        # bad port fails before anything is saved), or a handler by class
+        # path; a venue that can't trade the fill's event is refused first.
+        try:
             execution_handler = build_venue(task_config.venue, run_fill)
         except RunFillError as e:
             logger.critical(f"CRITICAL CONFIG ERROR: {e}")
             sys.exit(1)
-        bar = interval_to_timedelta(run_fill.interval)
         venue_name = getattr(
             task_config.venue, "class_path", execution_handler.market_name
         )
@@ -153,46 +185,8 @@ def main() -> None:
             venue=execution_handler,
         )
 
-        # 6a. Instantiate the Configured Loop Driver (its kind names the run)
-        if not task_config.loop_driver:
-            logger.critical("No loop_driver component configured in task YAML!")
-            sys.exit(1)
-
-        loop_driver = PluginLoader.instantiate(task_config.loop_driver)
-        if not isinstance(loop_driver, BaseEventLoop):
-            logger.critical(
-                f"Configured loop_driver '{task_config.loop_driver.class_path}' "
-                f"must inherit from BaseEventLoop!"
-            )
-            sys.exit(1)
-
         # Safeguards, before anything is saved: a blocked run leaves no rows
-        if isinstance(loop_driver, RealTimePollingLoop) and not market_provider:
-            logger.critical(
-                "CRITICAL CONFIG ERROR: RealTimePollingLoop is configured, "
-                "but market_provider is missing! A live loop requires a market data provider."
-            )
-            sys.exit(1)
-
-        # Live polls bars of the model's size; a heartbeat slower than a bar
-        # would skip bars the backtest trades
-        if isinstance(loop_driver, RealTimePollingLoop) and (
-            loop_driver.interval > bar.total_seconds()
-        ):
-            logger.critical(
-                f"CRITICAL CONFIG ERROR: the heartbeat ({loop_driver.interval}s) is "
-                f"longer than the model's {run_fill.interval} bar: live would skip bars."
-            )
-            sys.exit(1)
-
         if isinstance(loop_driver, HistoricalReplayLoop):
-            reader_interval = getattr(loop_driver.data_reader, "interval", None)
-            if reader_interval and interval_to_timedelta(reader_interval) != bar:
-                logger.critical(
-                    f"CRITICAL CONFIG ERROR: the backtest reads {reader_interval} "
-                    f"bars, but the model trades {run_fill.interval} bars."
-                )
-                sys.exit(1)
             if execution_handler and not getattr(
                 execution_handler, "is_simulated", False
             ):
