@@ -10,6 +10,7 @@ import yaml  # type: ignore[import-untyped]
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 BackendName = Literal["agy", "claude", "codex"]
+EffortLevel = Literal["none", "low", "medium", "high", "xhigh", "max"]
 Severity = Literal["blocker", "major", "minor"]
 VerdictKind = Literal["approve", "request_changes"]
 Phase = Literal[
@@ -29,6 +30,103 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+class RoleOverride(BaseModel):
+    """Partial per-role runner settings used in queue.yaml, PRs, and CLI flags."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend: BackendName | None = None
+    model: str | None = None
+    effort: EffortLevel | None = None
+    timeout_seconds: int | None = Field(default=None, ge=1)
+    sandbox: bool | None = None
+    dangerously_skip_permissions: bool | None = None
+
+
+class RolesConfig(BaseModel):
+    """Optional per-role overrides (implementer, reviewer, fixer)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    implementer: RoleOverride | None = None
+    reviewer: RoleOverride | None = None
+    fixer: RoleOverride | None = None
+
+
+class RunnerConfig(BaseModel):
+    """Fully resolved configuration for invoking an external agent CLI."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend: BackendName = "agy"
+    model: str | None = None
+    effort: EffortLevel | None = None
+    timeout_seconds: int = Field(default=1800, ge=1)
+    sandbox: bool = False
+    dangerously_skip_permissions: bool = False
+
+    def describe(self) -> str:
+        """Compact human-readable summary like `agy (model=..., effort=high)`."""
+        details: list[str] = []
+        if self.model:
+            details.append(f"model={self.model}")
+        if self.effort:
+            details.append(f"effort={self.effort}")
+        if not details:
+            return self.backend
+        return f"{self.backend} ({', '.join(details)})"
+
+
+class ResolvedRoles(BaseModel):
+    """Resolved runner configs for all three loop roles."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    implementer: RunnerConfig
+    reviewer: RunnerConfig
+    fixer: RunnerConfig
+
+
+def _apply_override(base: RunnerConfig, override: RoleOverride | None) -> RunnerConfig:
+    if override is None:
+        return base
+    updates = {
+        key: val for key, val in override.model_dump().items() if val is not None
+    }
+    return base.model_copy(update=updates)
+
+
+def resolve_roles(
+    *,
+    defaults: RunnerConfig | None = None,
+    queue_roles: RolesConfig | None = None,
+    pr_roles: RolesConfig | None = None,
+    cli_roles: RolesConfig | None = None,
+) -> ResolvedRoles:
+    """Resolve implementer/reviewer/fixer configs with precedence:
+
+    defaults < queue_roles < pr_roles < cli_roles.
+    `fixer` starts from the resolved `implementer` unless overridden.
+    """
+    base = defaults or RunnerConfig()
+
+    impl = base
+    rev = base
+    for layer in (queue_roles, pr_roles, cli_roles):
+        if layer is None:
+            continue
+        impl = _apply_override(impl, layer.implementer)
+        rev = _apply_override(rev, layer.reviewer)
+
+    fix = impl
+    for layer in (queue_roles, pr_roles, cli_roles):
+        if layer is None:
+            continue
+        fix = _apply_override(fix, layer.fixer)
+
+    return ResolvedRoles(implementer=impl, reviewer=rev, fixer=fix)
+
+
 class PRSpec(BaseModel):
     """Declarative specification for one PR in the queue."""
 
@@ -41,6 +139,7 @@ class PRSpec(BaseModel):
     plan: str = Field(..., min_length=1)
     notes: str = ""
     verify_extra: list[str] = Field(default_factory=list)
+    roles: RolesConfig = Field(default_factory=RolesConfig)
     enabled: bool = True
 
     def plan_file_path(self) -> Path:
@@ -53,6 +152,7 @@ class QueueConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    roles: RolesConfig = Field(default_factory=RolesConfig)
     prs: list[PRSpec] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -105,19 +205,6 @@ class ReviewVerdict(BaseModel):
     def is_approved(self) -> bool:
         """True only when the verdict approves and zero blocker/major items exist."""
         return self.verdict == "approve" and not self.blocking_findings()
-
-
-class RunnerConfig(BaseModel):
-    """Configuration for invoking an external agent CLI."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    backend: BackendName = "agy"
-    model: str | None = None
-    effort: str | None = None
-    timeout_seconds: int = Field(default=1800, ge=1)
-    sandbox: bool = False
-    dangerously_skip_permissions: bool = False
 
 
 class AgentInvocationResult(BaseModel):

@@ -89,6 +89,8 @@ def build_command(
             cmd.extend(["--json-schema", schema_text])
         if config.model:
             cmd.extend(["--model", config.model])
+        if config.effort:
+            cmd.extend(["--effort", config.effort])
         if config.dangerously_skip_permissions:
             cmd.append("--dangerously-skip-permissions")
         return cmd
@@ -107,6 +109,8 @@ def build_command(
             cmd.extend(["--output-last-message", str(output_file)])
         if config.model:
             cmd.extend(["--model", config.model])
+        if config.effort:
+            cmd.extend(["-c", f"model_reasoning_effort={config.effort}"])
         return cmd
 
     raise ValueError(f"Unsupported backend: {config.backend!r}")

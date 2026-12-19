@@ -16,9 +16,12 @@ from scripts.agent_loop.models import (
     QueueConfig,
     ReviewFinding,
     ReviewVerdict,
+    RoleOverride,
+    RolesConfig,
     RunnerConfig,
     RunState,
     load_queue,
+    resolve_roles,
 )
 from scripts.agent_loop.orchestrator import LoopOptions, Orchestrator, main
 from scripts.agent_loop.runners import (
@@ -69,6 +72,8 @@ class FakeRunner:
         self.calls.append(
             {
                 "backend": config.backend,
+                "model": config.model,
+                "effort": config.effort,
                 "prompt": prompt,
                 "cwd": cwd,
                 "env": env,
@@ -223,6 +228,45 @@ class TestModels:
             verdict="request_changes", summary="Fix", findings=[minor]
         ).is_approved()
 
+    def test_role_resolution_precedence_and_fixer_inheritance(self) -> None:
+        resolved = resolve_roles(
+            defaults=RunnerConfig(backend="agy", timeout_seconds=1200),
+            queue_roles=RolesConfig(
+                implementer=RoleOverride(model="neon", effort="high"),
+                reviewer=RoleOverride(backend="claude", model="opus", effort="xhigh"),
+            ),
+            pr_roles=RolesConfig(
+                implementer=RoleOverride(model="hydrogen", effort="low"),
+                reviewer=RoleOverride(effort="max"),
+            ),
+            cli_roles=RolesConfig(
+                fixer=RoleOverride(model="flash", effort="medium"),
+            ),
+        )
+        assert resolved.implementer.backend == "agy"
+        assert resolved.implementer.model == "hydrogen"
+        assert resolved.implementer.effort == "low"
+        assert resolved.reviewer.backend == "claude"
+        assert resolved.reviewer.model == "opus"
+        assert resolved.reviewer.effort == "max"
+        # Fixer inherits implementer backend, overrides model/effort.
+        assert resolved.fixer.backend == "agy"
+        assert resolved.fixer.model == "flash"
+        assert resolved.fixer.effort == "medium"
+
+        # Without fixer override, fixer inherits implementer's model & effort.
+        inherited = resolve_roles(
+            queue_roles=RolesConfig(
+                implementer=RoleOverride(model="neon", effort="high"),
+            )
+        )
+        assert inherited.fixer.model == "neon"
+        assert inherited.fixer.effort == "high"
+
+        # Invalid effort string is rejected by Pydantic.
+        with pytest.raises(ValidationError):
+            RoleOverride(effort="turbo")  # type: ignore[arg-type]
+
     def test_run_state_round_trip(self, tmp_path: Path) -> None:
         state_file = tmp_path / "state.json"
         state = RunState(
@@ -266,18 +310,19 @@ class TestRunners:
         assert "--dangerously-skip-permissions" in agy_cmd
 
         claude_cmd = build_command(
-            RunnerConfig(backend="claude", model="sonnet"),
+            RunnerConfig(backend="claude", model="sonnet", effort="high"),
             "hello",
             readonly=False,
             schema_path=schema,
         )
         assert claude_cmd[:5] == ["claude", "-p", "hello", "--output-format", "json"]
         assert claude_cmd[claude_cmd.index("--permission-mode") + 1] == "acceptEdits"
+        assert claude_cmd[claude_cmd.index("--effort") + 1] == "high"
         # Claude expects the schema JSON string inline.
         assert claude_cmd[claude_cmd.index("--json-schema") + 1] == '{"type": "object"}'
 
         codex_cmd = build_command(
-            RunnerConfig(backend="codex"),
+            RunnerConfig(backend="codex", effort="medium"),
             "hello",
             readonly=True,
             schema_path=schema,
@@ -287,6 +332,7 @@ class TestRunners:
         assert codex_cmd[codex_cmd.index("--sandbox") + 1] == "read-only"
         assert "--output-schema" in codex_cmd and str(schema) in codex_cmd
         assert "--output-last-message" in codex_cmd and str(out_file) in codex_cmd
+        assert "model_reasoning_effort=medium" in codex_cmd
 
     def test_extract_structured_output_variants(self) -> None:
         payload = {"verdict": "approve", "summary": "Looks solid.", "findings": []}
@@ -322,9 +368,11 @@ class TestOrchestrator:
         defaults: dict[str, Any] = {
             "repo_root": tmp_path,
             "runs_dir": tmp_path / ".agent-runs",
-            "implementer": RunnerConfig(backend="agy"),
-            "reviewer": RunnerConfig(backend="claude"),
-            "fixer": RunnerConfig(backend="agy"),
+            "queue_roles": RolesConfig(
+                implementer=RoleOverride(backend="agy", model="neon", effort="high"),
+                reviewer=RoleOverride(backend="claude", model="opus", effort="xhigh"),
+                fixer=RoleOverride(backend="agy", model="hydrogen", effort="low"),
+            ),
             "max_ci_retries": 1,
             "max_review_rounds": 2,
             "open_pr": True,
@@ -373,7 +421,13 @@ class TestOrchestrator:
         assert state.pr_url == git_ops.pr_url
         assert len(runner.calls) == 2
         assert runner.calls[0]["backend"] == "agy" and not runner.calls[0]["readonly"]
+        assert (
+            runner.calls[0]["model"] == "neon" and runner.calls[0]["effort"] == "high"
+        )
         assert runner.calls[1]["backend"] == "claude" and runner.calls[1]["readonly"]
+        assert (
+            runner.calls[1]["model"] == "opus" and runner.calls[1]["effort"] == "xhigh"
+        )
         assert len(git_ops.created_prs) == 1
         branch, draft, body = git_ops.created_prs[0]
         assert branch == "feat/p1" and draft is True
@@ -515,12 +569,26 @@ class TestOrchestrator:
                 "scripts/agent_loop/queue.example.yaml",
                 "--implementer",
                 "agy",
+                "--implementer-model",
+                "neon",
+                "--implementer-effort",
+                "high",
                 "--reviewer",
                 "claude",
+                "--reviewer-model",
+                "opus",
+                "--reviewer-effort",
+                "max",
+                "--fixer-model",
+                "hydrogen",
+                "--fixer-effort",
+                "low",
                 "--dry-run",
             ]
         )
         captured = capsys.readouterr()
         assert rc == 0
         assert "P1: Position policy" in captured.out
-        assert "implementer=agy, reviewer=claude" in captured.out
+        assert "implementer: agy (model=neon, effort=high)" in captured.out
+        assert "reviewer:    claude (model=opus, effort=max)" in captured.out
+        assert "fixer:       agy (model=hydrogen, effort=low)" in captured.out

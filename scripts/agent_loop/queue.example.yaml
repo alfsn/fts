@@ -1,9 +1,28 @@
 # Example PR queue for `scripts.agent_loop`.
 # Copy to `scripts/agent_loop/queue.yaml` (git-ignored) and edit for your batch.
 #
+# Model & effort selection:
+# - Run `agy models` to see the exact model identifiers Antigravity accepts.
+# - `effort` accepts: none | low | medium | high | xhigh | max
+# - Precedence: built-in defaults < top-level `roles:` < per-PR `roles:` < CLI flags.
+# - If `fixer` is omitted, it inherits the resolved `implementer` settings.
+
+roles:
+  implementer:
+    backend: agy
+    # model: "<model from `agy models`>"
+    effort: high
+  reviewer:
+    backend: agy          # or `claude` / `codex` for cross-CLI adversarial review
+    # model: "<model from `agy models`>"
+    effort: xhigh
+  fixer:
+    backend: agy
+    # model: "<lighter/faster model if desired>"
+    effort: medium
+
 # Tip: Only enable PRs whose design section in `docs/plans/` is finalized.
 # For dependent (stacked) PRs, set `base:` to the previous PR's branch name.
-
 prs:
   - id: P1
     title: Position policy
@@ -11,6 +30,10 @@ prs:
     base: main
     plan: docs/plans/targets-and-positions.md#p1-design-position-policy
     notes: "Keep PositionPolicy part of strategy_line_id / deployment_id."
+    # Optional per-PR model/effort override:
+    # roles:
+    #   reviewer:
+    #     effort: max
     enabled: true
 
   - id: S1

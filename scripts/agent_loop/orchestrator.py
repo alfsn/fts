@@ -13,13 +13,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from scripts.agent_loop.git_ops import GitOps, SubprocessGitOps
 from scripts.agent_loop.models import (
     AgentInvocationResult,
-    BackendName,
     CheckResult,
     PRSpec,
+    ResolvedRoles,
     ReviewVerdict,
+    RoleOverride,
+    RolesConfig,
     RunnerConfig,
     RunState,
     load_queue,
+    resolve_roles,
 )
 from scripts.agent_loop.runners import (
     AgentRunner,
@@ -37,6 +40,7 @@ from scripts.agent_loop.verify import (
 )
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+_EFFORT_CHOICES = ("none", "low", "medium", "high", "xhigh", "max")
 
 
 class LoopOptions(BaseModel):
@@ -46,15 +50,24 @@ class LoopOptions(BaseModel):
 
     repo_root: Path
     runs_dir: Path
-    implementer: RunnerConfig = Field(default_factory=RunnerConfig)
-    reviewer: RunnerConfig = Field(default_factory=RunnerConfig)
-    fixer: RunnerConfig = Field(default_factory=RunnerConfig)
+    defaults: RunnerConfig = Field(default_factory=RunnerConfig)
+    queue_roles: RolesConfig = Field(default_factory=RolesConfig)
+    cli_roles: RolesConfig = Field(default_factory=RolesConfig)
     max_ci_retries: int = Field(default=2, ge=0)
     max_review_rounds: int = Field(default=2, ge=1)
     open_pr: bool = True
     draft_pr: bool = True
     force: bool = False
     stop_on_failure: bool = True
+
+    def roles_for(self, pr: PRSpec) -> ResolvedRoles:
+        """Resolve effective implementer/reviewer/fixer configs for one PR."""
+        return resolve_roles(
+            defaults=self.defaults,
+            queue_roles=self.queue_roles,
+            pr_roles=pr.roles,
+            cli_roles=self.cli_roles,
+        )
 
 
 def render_prompt(template_name: str, replacements: dict[str, str]) -> str:
@@ -134,6 +147,7 @@ class Orchestrator:
         self,
         run_dir: Path,
         pr: PRSpec,
+        roles: ResolvedRoles,
         worktree: Path,
         state: RunState,
         last_checks: list[CheckResult],
@@ -144,18 +158,9 @@ class Orchestrator:
             "",
             f"- **Plan:** `{pr.plan}`",
             f"- **Base branch:** `{pr.base}`",
-            f"- **Implementer:** `{self.options.implementer.backend}`"
-            + (
-                f" (`{self.options.implementer.model}`)"
-                if self.options.implementer.model
-                else ""
-            ),
-            f"- **Adversarial reviewer:** `{self.options.reviewer.backend}`"
-            + (
-                f" (`{self.options.reviewer.model}`)"
-                if self.options.reviewer.model
-                else ""
-            ),
+            f"- **Implementer:** `{roles.implementer.describe()}`",
+            f"- **Adversarial reviewer:** `{roles.reviewer.describe()}`",
+            f"- **Fixer:** `{roles.fixer.describe()}`",
             f"- **Review rounds completed:** {state.review_round}",
             "",
         ]
@@ -243,6 +248,7 @@ class Orchestrator:
     def _fail_needs_human(
         self,
         pr: PRSpec,
+        roles: ResolvedRoles,
         worktree: Path,
         run_dir: Path,
         state: RunState,
@@ -252,7 +258,7 @@ class Orchestrator:
         state.phase = "needs_human"
         state.error = reason
         state.save(self._state_path(pr))
-        self._write_pr_body(run_dir, pr, worktree, state, checks)
+        self._write_pr_body(run_dir, pr, roles, worktree, state, checks)
         print(f"[{pr.id}] NEEDS HUMAN: {reason}", file=sys.stderr)
         return state
 
@@ -262,6 +268,7 @@ class Orchestrator:
         state_path = self._state_path(pr)
         worktree = self.git_ops.worktree_path(self.options.repo_root, pr)
         env = shared_cache_env(self.options.repo_root)
+        roles = self.options.roles_for(pr)
 
         if state_path.exists() and not self.options.force:
             state = RunState.load(state_path)
@@ -296,7 +303,7 @@ class Orchestrator:
             state.implement_attempts += 1
             state.save(state_path)
             print(
-                f"[{pr.id}] Implementing with {self.options.implementer.backend} "
+                f"[{pr.id}] Implementing with {roles.implementer.describe()} "
                 f"in {worktree}..."
             )
             prompt = render_prompt(
@@ -310,7 +317,7 @@ class Orchestrator:
                 },
             )
             res = self.runner.run(
-                self.options.implementer,
+                roles.implementer,
                 prompt,
                 cwd=worktree,
                 env=env,
@@ -323,6 +330,7 @@ class Orchestrator:
             if res.returncode != 0:
                 return self._fail_needs_human(
                     pr,
+                    roles,
                     worktree,
                     run_dir,
                     state,
@@ -341,11 +349,12 @@ class Orchestrator:
                 run_dir,
                 env,
                 stage_label="initial",
-                fixer_config=self.options.implementer,
+                fixer_config=roles.fixer,
             )
             if not passed:
                 return self._fail_needs_human(
                     pr,
+                    roles,
                     worktree,
                     run_dir,
                     state,
@@ -356,6 +365,7 @@ class Orchestrator:
             if not self.git_ops.has_commits_ahead(worktree, pr.base):
                 return self._fail_needs_human(
                     pr,
+                    roles,
                     worktree,
                     run_dir,
                     state,
@@ -367,6 +377,7 @@ class Orchestrator:
             if dirty:
                 return self._fail_needs_human(
                     pr,
+                    roles,
                     worktree,
                     run_dir,
                     state,
@@ -384,6 +395,7 @@ class Orchestrator:
                 if state.review_round >= self.options.max_review_rounds:
                     return self._fail_needs_human(
                         pr,
+                        roles,
                         worktree,
                         run_dir,
                         state,
@@ -396,7 +408,7 @@ class Orchestrator:
                 print(
                     f"[{pr.id}] Adversarial review round {state.review_round}/"
                     f"{self.options.max_review_rounds} "
-                    f"with {self.options.reviewer.backend}..."
+                    f"with {roles.reviewer.describe()}..."
                 )
                 diff_stat = self.git_ops.diff_stat(worktree, pr.base)
                 commit_log = self.git_ops.commit_log(worktree, pr.base)
@@ -413,7 +425,7 @@ class Orchestrator:
                 )
                 output_file = run_dir / f"review_round_{state.review_round}_msg.json"
                 res = self.runner.run(
-                    self.options.reviewer,
+                    roles.reviewer,
                     prompt,
                     cwd=worktree,
                     env=env,
@@ -428,6 +440,7 @@ class Orchestrator:
                 if res.returncode != 0:
                     return self._fail_needs_human(
                         pr,
+                        roles,
                         worktree,
                         run_dir,
                         state,
@@ -439,6 +452,7 @@ class Orchestrator:
                 except StructuredOutputError as exc:
                     return self._fail_needs_human(
                         pr,
+                        roles,
                         worktree,
                         run_dir,
                         state,
@@ -463,6 +477,7 @@ class Orchestrator:
                     blockers = len(verdict.blocking_findings())
                     return self._fail_needs_human(
                         pr,
+                        roles,
                         worktree,
                         run_dir,
                         state,
@@ -480,7 +495,7 @@ class Orchestrator:
                 findings_json = json.dumps([f.model_dump() for f in blocking], indent=2)
                 print(
                     f"[{pr.id}] Fixing {len(blocking)} blocking finding(s) "
-                    f"with {self.options.fixer.backend}..."
+                    f"with {roles.fixer.describe()}..."
                 )
                 prompt = render_prompt(
                     "fix.md",
@@ -494,7 +509,7 @@ class Orchestrator:
                     },
                 )
                 res = self.runner.run(
-                    self.options.fixer,
+                    roles.fixer,
                     prompt,
                     cwd=worktree,
                     env=env,
@@ -507,6 +522,7 @@ class Orchestrator:
                 if res.returncode != 0:
                     return self._fail_needs_human(
                         pr,
+                        roles,
                         worktree,
                         run_dir,
                         state,
@@ -520,11 +536,12 @@ class Orchestrator:
                     run_dir,
                     env,
                     stage_label=f"review_{state.review_round}",
-                    fixer_config=self.options.fixer,
+                    fixer_config=roles.fixer,
                 )
                 if not passed:
                     return self._fail_needs_human(
                         pr,
+                        roles,
                         worktree,
                         run_dir,
                         state,
@@ -537,6 +554,7 @@ class Orchestrator:
                 if dirty:
                     return self._fail_needs_human(
                         pr,
+                        roles,
                         worktree,
                         run_dir,
                         state,
@@ -550,7 +568,9 @@ class Orchestrator:
 
         # 4. Open PR (or finish locally with --no-pr)
         if state.phase == "pr":
-            body_path = self._write_pr_body(run_dir, pr, worktree, state, last_checks)
+            body_path = self._write_pr_body(
+                run_dir, pr, roles, worktree, state, last_checks
+            )
             if self.options.open_pr:
                 print(
                     f"[{pr.id}] Pushing {pr.branch} and opening "
@@ -617,24 +637,33 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--implementer",
         choices=("agy", "claude", "codex"),
-        default="agy",
-        help="Agent CLI backend for implementation.",
+        default=None,
+        help="Override agent CLI backend for implementation.",
     )
     parser.add_argument(
         "--reviewer",
         choices=("agy", "claude", "codex"),
-        default="agy",
-        help="Agent CLI backend for read-only adversarial review.",
+        default=None,
+        help="Override agent CLI backend for read-only adversarial review.",
     )
     parser.add_argument(
         "--fixer",
         choices=("agy", "claude", "codex"),
         default=None,
-        help="Agent CLI backend for review fixes (defaults to --implementer).",
+        help="Override agent CLI backend for fixes (inherits implementer if unset).",
     )
     parser.add_argument("--implementer-model", default=None)
     parser.add_argument("--reviewer-model", default=None)
-    parser.add_argument("--effort", default=None, help="Reasoning effort (agy only).")
+    parser.add_argument("--fixer-model", default=None)
+    parser.add_argument(
+        "--effort",
+        choices=_EFFORT_CHOICES,
+        default=None,
+        help="Default reasoning effort for all roles unless overridden per role.",
+    )
+    parser.add_argument("--implementer-effort", choices=_EFFORT_CHOICES, default=None)
+    parser.add_argument("--reviewer-effort", choices=_EFFORT_CHOICES, default=None)
+    parser.add_argument("--fixer-effort", choices=_EFFORT_CHOICES, default=None)
     parser.add_argument(
         "--timeout",
         type=int,
@@ -691,22 +720,16 @@ def _select_prs(prs: list[PRSpec], pr_id: str | None) -> list[PRSpec]:
     return matches
 
 
-def _make_runner_config(
-    backend: BackendName,
+def _role_override_if_set(
     *,
-    model: str | None,
-    effort: str | None,
-    timeout: int,
-    sandbox: bool,
-    skip_perms: bool,
-) -> RunnerConfig:
-    return RunnerConfig(
-        backend=backend,
-        model=model,
-        effort=effort if backend == "agy" else None,
-        timeout_seconds=timeout,
-        sandbox=sandbox if backend == "agy" else False,
-        dangerously_skip_permissions=skip_perms,
+    backend: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+) -> RoleOverride | None:
+    if backend is None and model is None and effort is None:
+        return None
+    return RoleOverride.model_validate(
+        {"backend": backend, "model": model, "effort": effort}
     )
 
 
@@ -717,61 +740,74 @@ def main(argv: list[str] | None = None) -> int:
     queue = load_queue(queue_path)
     selected = _select_prs(queue.prs, args.pr_id)
 
-    fixer_backend: BackendName = args.fixer or args.implementer
-    impl_cfg = _make_runner_config(
-        args.implementer,
-        model=args.implementer_model,
+    defaults = RunnerConfig(
+        backend="agy",
         effort=args.effort,
-        timeout=args.timeout,
+        timeout_seconds=args.timeout,
         sandbox=args.sandbox,
-        skip_perms=args.dangerously_skip_permissions,
+        dangerously_skip_permissions=args.dangerously_skip_permissions,
     )
-    rev_cfg = _make_runner_config(
-        args.reviewer,
-        model=args.reviewer_model,
-        effort=args.effort,
-        timeout=args.timeout,
-        sandbox=args.sandbox,
-        skip_perms=args.dangerously_skip_permissions,
+    cli_roles = RolesConfig(
+        implementer=_role_override_if_set(
+            backend=args.implementer,
+            model=args.implementer_model,
+            effort=args.implementer_effort,
+        ),
+        reviewer=_role_override_if_set(
+            backend=args.reviewer,
+            model=args.reviewer_model,
+            effort=args.reviewer_effort,
+        ),
+        fixer=_role_override_if_set(
+            backend=args.fixer,
+            model=args.fixer_model,
+            effort=args.fixer_effort,
+        ),
     )
-    fix_cfg = _make_runner_config(
-        fixer_backend,
-        model=args.implementer_model,
-        effort=args.effort,
-        timeout=args.timeout,
-        sandbox=args.sandbox,
-        skip_perms=args.dangerously_skip_permissions,
+    options = LoopOptions(
+        repo_root=repo_root,
+        runs_dir=repo_root / ".agent-runs",
+        defaults=defaults,
+        queue_roles=queue.roles,
+        cli_roles=cli_roles,
+        max_ci_retries=args.max_ci_retries,
+        max_review_rounds=args.max_review_rounds,
+        open_pr=not args.no_pr,
+        draft_pr=not args.ready,
+        force=args.force,
+        stop_on_failure=not args.continue_on_failure,
     )
 
     git_ops = SubprocessGitOps()
     if args.dry_run:
         missing_plans: list[str] = []
         print(f"Queue: {queue_path} ({len(selected)} PR(s) selected)")
-        print(
-            f"Runners: implementer={impl_cfg.backend}, "
-            f"reviewer={rev_cfg.backend}, fixer={fix_cfg.backend}"
-        )
         print(f"Shared cache env: {shared_cache_env(repo_root)}")
         for pr in selected:
+            roles = options.roles_for(pr)
             plan_file = repo_root / pr.plan_file_path()
             exists = plan_file.exists()
             if not exists:
                 missing_plans.append(f"{pr.id}: {pr.plan_file_path()}")
             wt = git_ops.worktree_path(repo_root, pr)
-            impl_cmd = build_command(impl_cfg, "<implement-prompt>", readonly=False)
-            rev_cmd = build_command(
-                rev_cfg,
-                "<review-prompt>",
-                readonly=True,
-                schema_path=None,
+            impl_cmd = build_command(
+                roles.implementer, "<implement-prompt>", readonly=False
             )
+            rev_cmd = build_command(
+                roles.reviewer, "<review-prompt>", readonly=True, schema_path=None
+            )
+            fix_cmd = build_command(roles.fixer, "<fix-prompt>", readonly=False)
             print(
                 f"\n- {pr.id}: {pr.title}\n"
-                f"  branch:   {pr.branch} (base: {pr.base})\n"
-                f"  worktree: {wt}\n"
-                f"  plan:     {pr.plan} ({'OK' if exists else 'MISSING'})\n"
-                f"  impl cmd: {' '.join(impl_cmd)}\n"
-                f"  rev cmd:  {' '.join(rev_cmd)}"
+                f"  branch:      {pr.branch} (base: {pr.base})\n"
+                f"  worktree:    {wt}\n"
+                f"  plan:        {pr.plan} ({'OK' if exists else 'MISSING'})\n"
+                f"  implementer: {roles.implementer.describe()}\n"
+                f"  reviewer:    {roles.reviewer.describe()}\n"
+                f"  fixer:       {roles.fixer.describe()}\n"
+                f"  impl cmd:    {' '.join(impl_cmd)}\n"
+                f"  rev cmd:     {' '.join(rev_cmd)}\n"
+                f"  fix cmd:     {' '.join(fix_cmd)}"
             )
         if missing_plans:
             print(
@@ -781,19 +817,6 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
 
-    options = LoopOptions(
-        repo_root=repo_root,
-        runs_dir=repo_root / ".agent-runs",
-        implementer=impl_cfg,
-        reviewer=rev_cfg,
-        fixer=fix_cfg,
-        max_ci_retries=args.max_ci_retries,
-        max_review_rounds=args.max_review_rounds,
-        open_pr=not args.no_pr,
-        draft_pr=not args.ready,
-        force=args.force,
-        stop_on_failure=not args.continue_on_failure,
-    )
     orchestrator = Orchestrator(options, git_ops=git_ops)
     states = orchestrator.run_queue(selected)
     return 0 if all(s.phase == "done" for s in states) else 1
