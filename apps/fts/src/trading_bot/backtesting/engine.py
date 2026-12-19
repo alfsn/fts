@@ -12,7 +12,7 @@ from ..core.loop import HistoricalReplayLoop
 from ..core.pipeline import TradingPipeline
 from ..execution.build import venue_record
 from ..execution.sim_venue import SimVenue
-from ..modeling.targets import check_run_targets
+from ..modeling.targets import RunFill
 from ..runs import (
     EquityPoint,
     RunHeader,
@@ -42,9 +42,10 @@ class BacktestEngine:
         pipeline: TradingPipeline,
         data_reader: BaseBacktestDataReader,
         db: Session,
+        *,
+        run_fill: RunFill,
         instrument_id: Optional[str] = None,
         model_id: Optional[str] = None,
-        allow_target_mismatch: bool = False,
     ):
         """
         Initializes the Backtest Engine.
@@ -55,8 +56,8 @@ class BacktestEngine:
         :param instrument_id: Optional market identifier. If omitted, it will be inferred
                           from the data reader if possible.
         :param model_id: The model that trades the run (saved as its segment).
-        :param allow_target_mismatch: Run even when the model's target does not
-            start at the venue's fill (T1); the check goes on the run card.
+        :param run_fill: The run's fill (F1), the one the simulator was built
+            with; it goes on the run card.
         """
         self.pipeline = pipeline
         self.data_reader = data_reader
@@ -65,7 +66,7 @@ class BacktestEngine:
             data_reader, "instrument_id", None
         )
         self.model_id = model_id
-        self.allow_target_mismatch = allow_target_mismatch
+        self.run_fill = run_fill
 
     def _venue(self) -> SimVenue:
         """The simulator. A backtest runs only on ``SimVenue``: its spec is
@@ -77,21 +78,16 @@ class BacktestEngine:
                 f"A backtest runs on the simulator (SimVenue), not on "
                 f"{type(venue).__name__}."
             )
+        if venue.fill != self.run_fill.fill:
+            raise ValueError(
+                f"The simulator fills at {venue.fill.label}, not at the run's "
+                f"fill {self.run_fill.fill.label}: build it with this RunFill."
+            )
         return venue
 
-    def _target_check(self) -> Optional[Dict[str, Any]]:
-        """The model's target against the venue's fill (T1); raises
-        ``TargetMismatchError`` on a mismatch that is not allowed."""
-        strategy = getattr(self.pipeline, "strategy", None)
-        return check_run_targets(
-            getattr(strategy, "strategies", []),
-            self._venue().fill,
-            self.allow_target_mismatch,
-        )
-
     def _venue_record(self) -> Dict[str, Any]:
-        """The venue for the run card (M4): the simulator's spec."""
-        return venue_record(self._venue().spec)
+        """The venue for the run card (M4): the simulator's spec and fill."""
+        return venue_record(self._venue().spec, self.run_fill)
 
     def run(
         self, run_id: Optional[str] = None, clear_previous_run: bool = False
@@ -110,7 +106,7 @@ class BacktestEngine:
         """
         # Before anything is written: a refused run leaves no rows
         self._venue()
-        target_check = self._target_check()
+        target_check = self.run_fill.record()
 
         if not run_id or run_id == "backtest_run":
             dataset_sha = getattr(self.data_reader, "dataset_sha", None)

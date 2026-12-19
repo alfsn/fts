@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Sequence
 
 import pytest
@@ -261,6 +261,11 @@ def test_pipeline_e2e_flow_buy_and_sell_with_db(db_session: Session):
     # Sizer for SELL signal (sells 5200 USD worth of position at best bid of 52000.0)
     # Size in shares to sell = 5200 / 52000.0 = 0.1 shares (which is our entire position)
     sizer.default_amount_quote = 5200.0
+
+    # The strategy runs once per new bar (F1): the sell comes on the next bar
+    market_data.recent_bars = [
+        bar.model_copy(update={"timestamp": bar.timestamp + timedelta(minutes=1)})
+    ]
 
     # Run pipeline tick to execute sell
     pipeline.execute_single_tick(db=db_session)

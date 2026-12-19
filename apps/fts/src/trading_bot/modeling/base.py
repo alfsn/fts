@@ -61,6 +61,12 @@ def _get_training_metadata(
         raise ValueError("Cannot compute metadata for empty historical bars.")
     if last_train_bar is None:
         last_train_bar = len(historical_bars) - 1
+    intervals = {bar.interval for bar in historical_bars}
+    if len(intervals) != 1 or None in intervals:
+        raise ValueError(
+            "A model trains on bars of one interval, the bar size its file "
+            f"records (F1); these have {sorted(map(str, intervals))}."
+        )
 
     feature_pipeline_json = None
     if transform is not None:
@@ -71,6 +77,7 @@ def _get_training_metadata(
         train_end_date=historical_bars[last_train_bar].timestamp,
         lookback_period=lookback_period,
         target=target,
+        interval=intervals.pop(),
         val_ratio=val_ratio,
         feature_pipeline=feature_pipeline_json,
     )

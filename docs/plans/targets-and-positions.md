@@ -50,6 +50,8 @@ the target assumes.
 - A **target** is the log return between two price points, `entry` and `exit`: `y = log(exit / entry)`. The
   horizon is `exit.offset − entry.offset`; purge, embargo and Newey-West lags all read it.
 
+> F1 ([fills-from-the-model.md](fills-from-the-model.md)) replaces T1-D2 and T1-D10: the venue no longer states a fill (`SimVenueSpec.fill` became the simulator-only `fill_override`), the fill is the model's target entry on its bar size, and `allow_target_mismatch` is gone.
+
 | # | Decision |
 |---|---|
 | T1-D1 | `PricePoint` lives in `quant_core` (a neutral module, e.g. `quant_core.price_points`), with `time(bar)` (start for open, end for close; high/low have none). Shared by fills and targets, and later by the analyser's what-if (A1). |
@@ -101,6 +103,7 @@ one small class behind one interface, so a new rule never changes the others.
 | P1-D8 | Before R2 (user): R2 accepts models on results the policy changes. |
 | P1-D9 | **Allocation cap on target exposure:** rewrite `RiskManager._passes_risk_checks` Check 4 around the post-trade absolute exposure (`abs(new_position_value) / total_equity <= max_allocation_per_market`), so exposure-reducing `SELL` orders on longs are never blocked and short positions cannot bypass the cap. |
 | P1-D10 | **Fix `KellyCriterionSizer` (keep, do not delete):** fix binary-contract sizing (SELL share count `amount_quote / (1 - price)`, signal-confidence semantics vs. `P(YES)`, and upper price guard `< 1.0`), and design bar-based continuous Kelly sizing for stocks/crypto (when `order_book` is `None`) with an explicit source for the risk-to-reward / payoff ratio (e.g. predicted return vs. EWMA volatility or stop/target levels). |
+| P1-D11 | **The current position counts open orders** (user, from the F1 review). The RiskManager trades the difference between the target and held + open orders (`Portfolio._open_orders`), so an order still waiting for its fill (a daily open-auction order sits open overnight) is not sent again on the next bar, and running the same bar twice gives the same target and no new order. `EverySignal` is not idempotent by design. |
 
 **Tests**
 - `UntilSignalFlips`: BUY, BUY, BUY gives one entry, not three.

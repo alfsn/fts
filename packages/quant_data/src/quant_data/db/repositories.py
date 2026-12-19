@@ -4,7 +4,7 @@ from typing import Dict, List, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict
 from quant_core.enums import BarType
-from quant_core.intervals import interval_to_timedelta
+from quant_core.intervals import bar_closed
 from quant_core.models import BarData as BarDataSchema
 from quant_core.models import CorporateAction
 from quant_core.models import Instrument as MarketDetailsSchema
@@ -25,14 +25,6 @@ def _naive_utc(ts: datetime) -> datetime:
 
 def _as_utc(ts: datetime) -> datetime:
     return ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts
-
-
-def _closed(bar: BarDataSchema, now: datetime) -> bool:
-    """A time bar is final once its interval has passed (bars are stamped at
-    their open). Volume/dollar bars are emitted complete."""
-    if bar.bar_type != BarType.TIME or not bar.interval:
-        return True
-    return _as_utc(bar.timestamp) + interval_to_timedelta(bar.interval) <= now
 
 
 class CachedSeries(BaseModel):
@@ -101,13 +93,13 @@ class MarketDataRepository(BaseRepository):
         up to today 00:00 would take it for a close.
         """
         now = datetime.now(timezone.utc)
-        partial = [bar for bar in bars if not _closed(bar, now)]
+        partial = [bar for bar in bars if not bar_closed(bar, now)]
         if partial:
             logger.info(
                 f"{instrument_id}: not caching {len(partial)} unfinished bar(s) "
                 f"from {partial[0].timestamp}."
             )
-            bars = [bar for bar in bars if _closed(bar, now)]
+            bars = [bar for bar in bars if bar_closed(bar, now)]
         if not bars:
             return 0
         try:

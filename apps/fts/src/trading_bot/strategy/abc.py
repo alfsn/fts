@@ -36,8 +36,14 @@ class BaseStrategy(ABC):
 
     @property
     def target(self) -> Optional[TargetSpec]:
-        """What the strategy's model predicts (T1), checked against the
-        venue's fill before a run. None for a strategy without a model."""
+        """What the strategy's model predicts (T1); its entry is the run's
+        fill (F1). None for a strategy without a model."""
+        return None
+
+    @property
+    def interval(self) -> Optional[str]:
+        """The bar size the strategy's model was trained on (F1); with
+        ``target`` it decides the run's fill. None without a model."""
         return None
 
     @abstractmethod

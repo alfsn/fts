@@ -27,6 +27,11 @@ class ONNXModelMetadata(BaseModel):
     target: TargetSpec = Field(
         ..., description="What the model predicts (T1); required, no default"
     )
+    interval: str = Field(
+        ...,
+        description="The bar size the model was trained on (F1); with the "
+        "target, it decides the run's fill event",
+    )
     val_ratio: float = Field(..., description="Validation split ratio")
     feature_pipeline: Optional[str] = Field(
         None, description="Serialized FeaturePipeline configuration JSON"
@@ -44,6 +49,7 @@ class ONNXModelMetadata(BaseModel):
             "train_end_date": self.train_end_date.isoformat(),
             "lookback_period": str(self.lookback_period),
             "target": self.target.model_dump_json(),
+            "interval": self.interval,
             "val_ratio": str(self.val_ratio),
         }
         if self.feature_pipeline is not None:
@@ -60,6 +66,7 @@ class ONNXModelMetadata(BaseModel):
             "train_end_date",
             "lookback_period",
             "target",
+            "interval",
             "val_ratio",
         ]
         for key in required_keys:
@@ -72,6 +79,7 @@ class ONNXModelMetadata(BaseModel):
             train_end_date=datetime.fromisoformat(custom_metadata["train_end_date"]),
             lookback_period=int(custom_metadata["lookback_period"]),
             target=TargetSpec.model_validate_json(custom_metadata["target"]),
+            interval=custom_metadata["interval"],
             val_ratio=float(custom_metadata["val_ratio"]),
             feature_pipeline=custom_metadata.get("feature_pipeline"),
         )

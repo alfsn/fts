@@ -5,6 +5,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Optional
 
+from quant_core.intervals import interval_to_timedelta
 from sqlalchemy.orm import Session
 
 from ..backtesting.abc import BaseBacktestDataReader
@@ -77,7 +78,9 @@ class RealTimePollingLoop(BaseEventLoop):
             while self._running:
                 logger.debug(f"Executing polling tick {tick_count + 1}...")
                 start_time = time.time()
-                pipeline.execute_single_tick(db)
+                # A restart's first heartbeat only records the newest bar, so a
+                # restart can't send an order for a bar already traded (F1)
+                pipeline.execute_single_tick(db, trade=tick_count > 0)
                 tick_count += 1
 
                 if self.max_ticks is not None and tick_count >= self.max_ticks:
@@ -234,3 +237,22 @@ class HistoricalReplayLoop(BaseEventLoop):
                     f"Failed to initialize backtest visualization exporter: {err}",
                     exc_info=True,
                 )
+
+
+def check_loop(loop: BaseEventLoop, interval: str) -> None:
+    """Refuses a loop that doesn't fit the model's bar size ``interval``
+    (F1): a heartbeat longer than a bar (live would skip bars the backtest
+    trades) or a backtest reader of another bar size. Raises ``ValueError``."""
+    bar = interval_to_timedelta(interval)
+    if isinstance(loop, RealTimePollingLoop) and loop.interval > bar.total_seconds():
+        raise ValueError(
+            f"the heartbeat ({loop.interval}s) is longer than the model's "
+            f"{interval} bar: live would skip bars."
+        )
+    if isinstance(loop, HistoricalReplayLoop):
+        reader_interval = getattr(loop.data_reader, "interval", None)
+        if reader_interval and interval_to_timedelta(reader_interval) != bar:
+            raise ValueError(
+                f"the backtest reads {reader_interval} bars, but the model "
+                f"trades {interval} bars."
+            )

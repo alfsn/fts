@@ -8,9 +8,10 @@ orchestrating one or more trading strategies.
 """
 
 import logging
-from typing import List, Sequence
+from datetime import datetime
+from typing import Dict, List, Sequence
 
-from ..core.schemas import IngestionEngineOutput, TradeSignal
+from ..core.schemas import IngestionEngineOutput, MarketData, TradeSignal
 from ..modeling.metadata import LookaheadViolationError
 from .abc import BaseStrategy
 
@@ -35,6 +36,12 @@ class StrategyEngine:
     depends on the `BaseStrategy` abstraction, not on any concrete
     strategy implementation. This makes it highly extensible (Open/Closed
     Principle), as new strategies can be added without modifying this engine.
+
+    A heartbeat is not a bar (F1): each strategy keeps the newest bar it has
+    handled, per instrument, and sees only instruments with a newer one
+    (data without bars always passes). A strategy that fails keeps its
+    record, so the next heartbeat retries the bar, until a newer bar
+    replaces it; the strategies that worked don't run it again.
     """
 
     def __init__(self, strategies: Sequence[BaseStrategy]) -> None:
@@ -46,6 +53,8 @@ class StrategyEngine:
                            KellyMomentumStrategy()]).
         """
         self.strategies = strategies
+        # Per strategy (by position): the newest bar it handled, per instrument
+        self._handled: List[Dict[str, datetime]] = [{} for _ in strategies]
         if not strategies:
             logger.warning("StrategyEngine initialized with zero strategies.")
         else:
@@ -76,10 +85,16 @@ class StrategyEngine:
         """
         all_signals: List[TradeSignal] = []
 
-        for strategy in self.strategies:
+        for strategy, handled in zip(self.strategies, self._handled):
+            fresh = [md for md in data.market_data if _is_new(md, handled)]
+            if not fresh:
+                continue
             try:
-                # 2. Evaluate the strategy
-                signals = strategy.evaluate(data)
+                # 2. Evaluate the strategy on the instruments with a new bar
+                signals = strategy.evaluate(
+                    data.model_copy(update={"market_data": fresh})
+                )
+                _record(fresh, handled)
 
                 # 3. Collect and validate signals
                 for signal in signals:
@@ -123,3 +138,24 @@ class StrategyEngine:
             logger.debug("StrategyEngine generated 0 signals this tick.")
 
         return all_signals
+
+    def skip_tick(self, data: IngestionEngineOutput) -> None:
+        """Records every strategy as having handled ``data``'s bars, running
+        none (a live loop's first heartbeat after a restart: a bar already
+        traded before it is never traded again)."""
+        for handled in self._handled:
+            _record(data.market_data, handled)
+
+
+def _is_new(market_data: MarketData, handled: Dict[str, datetime]) -> bool:
+    """Whether ``market_data`` has a bar newer than ``handled`` records."""
+    if not market_data.recent_bars:
+        return True
+    last = handled.get(market_data.instrument_id)
+    return last is None or market_data.recent_bars[-1].timestamp > last
+
+
+def _record(market_data: Sequence[MarketData], handled: Dict[str, datetime]) -> None:
+    for md in market_data:
+        if md.recent_bars:
+            handled[md.instrument_id] = md.recent_bars[-1].timestamp

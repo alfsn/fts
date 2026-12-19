@@ -1,7 +1,8 @@
 """What every broker venue does the same way (M5), so a broker only
 translates: paper accounts only, whole shares, no accidental shorts, the
 order style from the policy, our own order id and the fee estimate for
-``buy_cost``."""
+``buy_cost``. A broker venue is given the fill event to trade at (F1), never
+a price point or a bar size."""
 
 import logging
 import math
@@ -14,7 +15,7 @@ from quant_core.enums import Currency, OrderSide, OrderStatus
 from quant_core.fills import CommissionModel
 from quant_core.models import ExecutionResult, OrderRequest
 from quant_core.orders import LimitOrder, MarketOrder, OrderPolicy
-from quant_core.price_points import PricePoint
+from quant_core.price_points import FillEvent
 
 from .interfaces import Venue
 
@@ -36,12 +37,12 @@ class BrokerVenue(Venue):
     def __init__(
         self,
         *,
-        fill: PricePoint,
+        event: FillEvent,
         order: OrderPolicy,
         commission: CommissionModel,
         currency: Currency,
     ) -> None:
-        self._fill = fill
+        self._event = event
         self._order = order
         self._commission = commission
         self._currency = currency
@@ -52,16 +53,11 @@ class BrokerVenue(Venue):
                 f"{self.market_name}: the account is not a paper account. "
                 "Only paper accounts may trade for now."
             )
-        for style in (order.entry, order.exit):
-            if not self.supports(style, fill):
-                raise ValueError(
-                    f"{self.market_name} can't send a {style.kind} order filling "
-                    f"at the {fill.label}."
-                )
 
     @property
-    def fill(self) -> PricePoint:
-        return self._fill
+    def event(self) -> FillEvent:
+        """The fill event every order of this run trades at."""
+        return self._event
 
     def buy_cost(self, quantity: float, price: float) -> float:
         shares = whole_shares(quantity)
@@ -118,10 +114,6 @@ class BrokerVenue(Venue):
         return result
 
     # --- Translation: one implementation per broker --------------------------
-
-    @abstractmethod
-    def supports(self, style: Style, fill: PricePoint) -> bool:
-        """Whether the broker can send ``style`` filling at ``fill``."""
 
     @abstractmethod
     def _held(self, instrument_id: str) -> float:

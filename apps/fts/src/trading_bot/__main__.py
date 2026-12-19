@@ -12,13 +12,14 @@ from trading_bot.core.loop import (
     BaseEventLoop,
     HistoricalReplayLoop,
     RealTimePollingLoop,
+    check_loop,
 )
 from trading_bot.core.pipeline import TradingPipeline
 from trading_bot.data_ingestion.engine import DataIngestionEngine
 from trading_bot.deployment import DeploymentError, GitCodeVersion, deployment_ids
-from trading_bot.execution.build import build_venue, venue_record
+from trading_bot.execution.build import build_venue, fill_override, venue_record
 from trading_bot.execution.engine import ExecutionEngine
-from trading_bot.modeling.targets import TargetMismatchError, check_run_targets
+from trading_bot.modeling.targets import RunFillError, resolve_run_fill
 from trading_bot.monitoring.logger import setup_logging
 from trading_bot.monitoring.prediction_logger import DatabasePredictionLogger
 from trading_bot.risk_management.manager import RiskManager
@@ -114,33 +115,19 @@ def main() -> None:
 
         sizing_strategy = PluginLoader.instantiate(task_config.sizing_strategy)
 
-        # The simulator from its fill rules, a broker (connects now, so a bad
-        # port fails before anything is saved), or a handler by class path
-        execution_handler = build_venue(task_config.venue)
-        venue_name = getattr(
-            task_config.venue, "class_path", execution_handler.market_name
-        )
+        # The fill comes from the model (F1): its target entry and bar size
+        try:
+            run_fill = resolve_run_fill(
+                strategies,
+                override=fill_override(task_config.venue),
+                interval=task_config.interval,
+            )
+        except RunFillError as e:
+            logger.critical(f"CRITICAL CONFIG ERROR: {e}")
+            sys.exit(1)
 
-        # 6. Bind into Core Orchestration Engines
-
-        ingestion_engine = DataIngestionEngine(
-            market_provider=market_provider,
-            external_providers=external_providers,
-            subscriptions=[
-                MarketDataRequest(instrument_id=m, interval="1m")
-                for m in task_config.market_ids
-            ],
-        )
-
-        strategy_engine = StrategyEngine(strategies=strategies)
-
-        risk_manager = RiskManager(
-            portfolio=portfolio,
-            sizer=sizing_strategy,
-            venue=execution_handler,
-        )
-
-        # 6a. Instantiate the Configured Loop Driver (its kind names the run)
+        # The loop driver (its kind names the run), checked before the venue
+        # is built, so a refused run never connects to a broker
         if not task_config.loop_driver:
             logger.critical("No loop_driver component configured in task YAML!")
             sys.exit(1)
@@ -153,7 +140,6 @@ def main() -> None:
             )
             sys.exit(1)
 
-        # Safeguards, before anything is saved: a blocked run leaves no rows
         if isinstance(loop_driver, RealTimePollingLoop) and not market_provider:
             logger.critical(
                 "CRITICAL CONFIG ERROR: RealTimePollingLoop is configured, "
@@ -161,6 +147,45 @@ def main() -> None:
             )
             sys.exit(1)
 
+        # Live polls bars of the model's size, a backtest reads them
+        try:
+            check_loop(loop_driver, run_fill.interval)
+        except ValueError as e:
+            logger.critical(f"CRITICAL CONFIG ERROR: {e}")
+            sys.exit(1)
+
+        # Then the simulator from its fill rules, a broker (connects now, so a
+        # bad port fails before anything is saved), or a handler by class
+        # path; a venue that can't trade the fill's event is refused first.
+        try:
+            execution_handler = build_venue(task_config.venue, run_fill)
+        except RunFillError as e:
+            logger.critical(f"CRITICAL CONFIG ERROR: {e}")
+            sys.exit(1)
+        venue_name = getattr(
+            task_config.venue, "class_path", execution_handler.market_name
+        )
+
+        # 6. Bind into Core Orchestration Engines
+
+        ingestion_engine = DataIngestionEngine(
+            market_provider=market_provider,
+            external_providers=external_providers,
+            subscriptions=[
+                MarketDataRequest(instrument_id=m, interval=run_fill.interval)
+                for m in task_config.market_ids
+            ],
+        )
+
+        strategy_engine = StrategyEngine(strategies=strategies)
+
+        risk_manager = RiskManager(
+            portfolio=portfolio,
+            sizer=sizing_strategy,
+            venue=execution_handler,
+        )
+
+        # Safeguards, before anything is saved: a blocked run leaves no rows
         if isinstance(loop_driver, HistoricalReplayLoop):
             if execution_handler and not getattr(
                 execution_handler, "is_simulated", False
@@ -171,18 +196,6 @@ def main() -> None:
                     f"Running a backtest with a live execution handler is blocked to prevent accidental trades."
                 )
                 sys.exit(1)
-
-        # The model must learn what its trades capture (T1): refuse a target
-        # that doesn't start at the venue's fill unless the YAML allows it
-        try:
-            target_check = check_run_targets(
-                strategies,
-                execution_handler.fill,
-                task_config.allow_target_mismatch,
-            )
-        except TargetMismatchError as e:
-            logger.critical(f"CRITICAL CONFIG ERROR: {e}")
-            sys.exit(1)
 
         # Uncommitted code can't be traced back to a commit: never trade it
         if ids.code.dirty and not getattr(execution_handler, "is_simulated", False):
@@ -215,8 +228,8 @@ def main() -> None:
                 strategy_line_id=ids.strategy_line_id,
                 commit=ids.code.commit,
                 dirty=ids.code.dirty,
-                venue=venue_record(task_config.venue),
-                target_check=target_check,
+                venue=venue_record(task_config.venue, run_fill),
+                target_check=run_fill.record(),
             ),
         )
         recorder.add_segment(

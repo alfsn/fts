@@ -92,9 +92,29 @@ def test_a_model_file_without_a_target_is_refused():
         "train_end_date": "2026-02-01T00:00:00+00:00",
         "lookback_period": "10",
         "horizon": "1",
+        "interval": "1d",
         "val_ratio": "0.2",
     }
     with pytest.raises(ValueError, match="target"):
+        ONNXModelMetadata.from_custom_metadata(meta)
+
+
+def test_a_model_file_records_its_bar_size():
+    # F1: the interval round-trips; a file without one (trained before F1)
+    # is refused, since the fill can't be decided without it.
+    meta = {
+        "train_start_date": "2026-01-01T00:00:00+00:00",
+        "train_end_date": "2026-02-01T00:00:00+00:00",
+        "lookback_period": "10",
+        "target": TargetSpec.fill_to_fill(1).model_dump_json(),
+        "interval": "30m",
+        "val_ratio": "0.2",
+    }
+    loaded = ONNXModelMetadata.from_custom_metadata(meta)
+    assert loaded.interval == "30m"
+    assert ONNXModelMetadata.from_custom_metadata(loaded.to_custom_metadata()) == loaded
+    del meta["interval"]
+    with pytest.raises(ValueError, match="interval"):
         ONNXModelMetadata.from_custom_metadata(meta)
 
 

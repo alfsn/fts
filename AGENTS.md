@@ -38,6 +38,7 @@ Roadmap status lives in `docs/BACKLOG.md`; keep it updated there.
 
 - **Only `quant_broker` talks to a broker** (M5): `AccountReader` (holdings), `LedgerReader` (history), `Venue` (orders). A broker's library is imported only in its own subpackage (`quant_broker.ibkr` for `ib_async`; import-linter contract). The checks every broker shares (whole shares, no accidental shorts, order styles, our order id) live once in `BrokerVenue`; a broker only translates.
 - **No secret in a spec or YAML file.** A broker that needs one names the environment variable that holds it. Real client files and anything naming an account id go in `private/` (git-ignored), never in `examples/`.
+- **A fill is read from the model, never written in a venue YAML** (F1): the model's target entry on its bar size (`interval` in the model file) gives a `FillEvent` (`quant_core.price_points.fill_event`); every venue lists the `fill_events` it can trade and `build_venue` refuses the rest. Only the simulator takes a `fill_override`, for a deliberate what-if run; every other run needs a fill event.
 - **Every venue states its order styles** (`order: {entry, exit}`, `quant_core.orders`), simulator included, so a backtest misses the same trades live would. Non-simulated venues must be paper accounts until live trading is planned.
 
 ## Environment

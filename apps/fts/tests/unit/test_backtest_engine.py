@@ -27,8 +27,9 @@ from trading_bot.core.schemas import (
     Instrument,
     MarketData,
 )
-from trading_bot.execution.build import build_venue
+from trading_bot.execution.build import build_venue, venue_record
 from trading_bot.execution.spec import SimVenueSpec
+from trading_bot.modeling.targets import run_fill
 from trading_bot.risk_management.portfolio import Portfolio
 from trading_bot.runs import (
     EquityPoint,
@@ -155,6 +156,10 @@ def _fill(pipeline, db, ts, side, quantity, price, order_id, fees=0.0):
     pipeline.execution.recorder.record_fill(db, applied, result)
 
 
+# A daily run without a model: the next open (F1).
+RUN = run_fill(None, "1d")
+
+
 def _pipeline(portfolio, instrument_id, strategy_name="test_strat"):
     strategy = MagicMock()
     strategy.name = strategy_name
@@ -162,7 +167,7 @@ def _pipeline(portfolio, instrument_id, strategy_name="test_strat"):
     pipeline.portfolio = portfolio
     pipeline.strategy = MagicMock(strategies=[strategy])
     pipeline.prediction_logger = MagicMock()
-    pipeline.execution = MagicMock(handler=build_venue(_sim_spec(0.0)))
+    pipeline.execution = MagicMock(handler=build_venue(_sim_spec(0.0), RUN))
     pipeline.instrument_id = instrument_id
     return pipeline
 
@@ -176,6 +181,7 @@ def test_a_backtest_refuses_a_venue_other_than_the_simulator(
         pipeline=pipeline,
         data_reader=DummyDataReader("AAPL", []),
         db=sql_db_session,
+        run_fill=RUN,
     )
     with pytest.raises(TypeError, match="SimVenue"):
         engine.run(run_id="refused")
@@ -194,7 +200,7 @@ def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
     )
     portfolio = Portfolio(initial_balance=10000.0)
     pipeline = _pipeline(portfolio, "AAPL")
-    pipeline.execution.handler = build_venue(spec)
+    pipeline.execution.handler = build_venue(spec, RUN)
     t0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
     ticks = [create_mock_tick(t0 + timedelta(days=i), "AAPL", 100.0) for i in range(2)]
 
@@ -216,6 +222,7 @@ def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
         pipeline=pipeline,
         data_reader=DummyDataReader(instrument_id="AAPL", ticks=ticks),
         db=sql_db_session,
+        run_fill=RUN,
         instrument_id="AAPL",
     ).run(
         run_id="m4_fees"
@@ -227,7 +234,10 @@ def test_commission_is_a_cost_and_the_card_keeps_the_fill_rules(
     lines = to_transactions(record, "USD")
     assert [t.type for t in lines if t.type not in _TRADES] == [TransactionType.DEPOSIT]
     assert trade_win_rate(record.fills) == 0.0  # flat price, 2.00 of fees: a loss
-    assert record.header.venue == spec.model_dump(mode="json")
+    assert record.header.venue == {
+        **spec.model_dump(mode="json"),
+        "fill": {"field": "open", "offset": 1},
+    }
 
 
 def _sim_spec(commission):
@@ -248,65 +258,60 @@ def test_runs_that_differ_only_in_costs_get_their_own_run_id_and_label(
     run_ids = []
     for commission in (0.0, 0.001):
         pipeline = _pipeline(Portfolio(initial_balance=10000.0), "AAPL")
-        pipeline.execution.handler = build_venue(_sim_spec(commission))
+        pipeline.execution.handler = build_venue(_sim_spec(commission), RUN)
         reader = DummyDataReader("AAPL", [create_mock_tick(t0, "AAPL", 100.0)])
         reader.dataset_sha = "abcdef123456"
         result = BacktestEngine(
             pipeline=pipeline,
             data_reader=reader,
             db=sql_db_session,
+            run_fill=RUN,
             instrument_id="AAPL",
             model_id="model_1234",
         ).run()
         run_ids.append(result.run_id)
     assert run_ids[0] != run_ids[1]
 
-    labels = {_fill_rule(_sim_spec(c).model_dump(mode="json")) for c in (0.0, 0.001)}
+    labels = {_fill_rule(venue_record(_sim_spec(c), RUN)) for c in (0.0, 0.001)}
     assert len(labels) == 2
 
 
-def test_a_target_that_does_not_start_at_the_fill_is_refused_unless_allowed(
-    sql_db_session: Session,
-):
-    """T1: a model trained fill to fill on open[t+1] can't trade on a venue that
-    fills at the close. The run is refused before any row is written; with
-    allow_target_mismatch it runs and the card records the mismatch."""
-    from quant_core.price_points import TargetSpec
-    from trading_bot.modeling.targets import TargetMismatchError
+def test_the_card_keeps_the_fill_read_from_the_model(sql_db_session: Session):
+    """F1: the run card records the model's fill, bar size, event and source;
+    a simulator built with another fill is refused before any row."""
+    from quant_core.price_points import PricePoint, TargetSpec
+    from trading_bot.modeling.targets import resolve_run_fill
 
     t0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
-    close_fill = SimVenueSpec(
-        kind="simulated",
-        fill={"field": "close", "offset": 1},
-        slippage=FlatPriceSlip(fraction=0.0),
-        commission=FractionOfValueCommission(fraction=0.0),
-        order={"entry": {"kind": "market"}, "exit": {"kind": "market"}},
-    )
+    pipeline = _pipeline(Portfolio(initial_balance=10000.0), "AAPL")
+    model = pipeline.strategy.strategies[0]
+    model.target, model.interval = TargetSpec.fill_to_fill(1), "1d"
+    fill = resolve_run_fill(pipeline.strategy.strategies)
 
-    def engine(allow):
-        pipeline = _pipeline(Portfolio(initial_balance=10000.0), "AAPL")
-        pipeline.strategy.strategies[0].target = TargetSpec.fill_to_fill(1)
-        pipeline.execution.handler = build_venue(close_fill)
+    def engine(venue_fill):
+        pipeline.execution.handler = build_venue(_sim_spec(0.0), venue_fill)
         reader = DummyDataReader("AAPL", [create_mock_tick(t0, "AAPL", 100.0)])
         return BacktestEngine(
             pipeline=pipeline,
             data_reader=reader,
             db=sql_db_session,
+            run_fill=fill,
             instrument_id="AAPL",
-            allow_target_mismatch=allow,
         )
 
-    with pytest.raises(TargetMismatchError, match="close"):
-        engine(allow=False).run(run_id="t1_refused")
-    assert load_record(sql_db_session, "t1_refused", predictions=False) is None
+    close = run_fill(None, "1d", PricePoint(field="close", offset=1))
+    with pytest.raises(ValueError, match="close"):
+        engine(close).run(run_id="f1_refused")
+    assert load_record(sql_db_session, "f1_refused", predictions=False) is None
 
-    engine(allow=True).run(run_id="t1_allowed")
-    header = load_record(sql_db_session, "t1_allowed", predictions=False).header
+    engine(fill).run(run_id="f1_card")
+    header = load_record(sql_db_session, "f1_card", predictions=False).header
     assert header.target_check == {
         "target": "open[t+1]→open[t+2]",
-        "fill": "close[t+1]",
-        "matches": False,
-        "allowed": True,
+        "fill": "open[t+1]",
+        "interval": "1d",
+        "event": "open_auction",
+        "source": "model",
     }
 
 
@@ -435,6 +440,7 @@ def test_backtest_engine_run_flow(sql_db_session: Session):
         pipeline=pipeline,
         data_reader=data_reader,
         db=sql_db_session,
+        run_fill=RUN,
         instrument_id=instrument_id,
     )
 
@@ -504,6 +510,7 @@ def _run_engine(sql_db_session, ticks, instrument_id, buy_at):
         pipeline=pipeline,
         data_reader=DummyDataReader(instrument_id=instrument_id, ticks=ticks),
         db=sql_db_session,
+        run_fill=RUN,
         instrument_id=instrument_id,
     )
     return engine.run(run_id="pr7b", clear_previous_run=True)
@@ -613,6 +620,7 @@ def test_a_missing_fill_row_fails_the_run(sql_db_session):
             instrument_id, [create_mock_tick(t0, instrument_id, 50000.0)]
         ),
         db=sql_db_session,
+        run_fill=RUN,
         instrument_id=instrument_id,
     )
     with pytest.raises(RunIntegrityError):
@@ -631,6 +639,7 @@ def test_a_run_that_never_prices_or_trades_returns_an_empty_result(sql_db_sessio
         pipeline=pipeline,
         data_reader=DummyDataReader("BTC/USDT", []),
         db=sql_db_session,
+        run_fill=RUN,
         instrument_id="BTC/USDT",
     )
     result = engine.run(run_id="empty")
@@ -654,6 +663,7 @@ def test_a_run_id_is_never_reused_without_clearing(sql_db_session):
         pipeline=pipeline,
         data_reader=DummyDataReader(instrument_id, ticks),
         db=sql_db_session,
+        run_fill=RUN,
         instrument_id=instrument_id,
     )
     with pytest.raises(RunExistsError):
@@ -685,6 +695,7 @@ def test_a_run_that_crashes_is_deleted(sql_db_session):
         pipeline=pipeline,
         data_reader=DummyDataReader(instrument_id, ticks),
         db=sql_db_session,
+        run_fill=RUN,
         instrument_id=instrument_id,
     )
     with pytest.raises(ValueError, match="strategy bug"):
@@ -819,7 +830,8 @@ def test_real_pipeline_strategy_crash_and_lookahead_abort_and_delete_run(
             slippage=FlatPriceSlip(fraction=0.0),
             commission=FractionOfValueCommission(fraction=0.0),
             order={"entry": {"kind": "market"}, "exit": {"kind": "market"}},
-        )
+        ),
+        RUN,
     )
     exec_engine = ExecutionEngine(
         execution_handler=venue,
@@ -842,6 +854,7 @@ def test_real_pipeline_strategy_crash_and_lookahead_abort_and_delete_run(
         pipeline=pipeline,
         data_reader=DummyDataReader(instrument_id, ticks),
         db=sql_db_session,
+        run_fill=RUN,
         instrument_id=instrument_id,
     )
 

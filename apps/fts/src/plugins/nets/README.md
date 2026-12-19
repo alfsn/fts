@@ -161,10 +161,11 @@ sizing_strategy:
   params:
     base_amount_quote: 1000.0
 
-# Where orders go: the simulator and its fill rules (trading_bot.execution.spec.SimVenueSpec)
+# Where orders go: the simulator and its fill rules (trading_bot.execution.spec.SimVenueSpec).
+# Orders fill at the model's target entry on its bar size (F1); a what-if run
+# sets fill_override: {field: close, offset: 1}.
 venue:
   kind: simulated
-  fill: {field: open, offset: 1}  # the model's target must start at this price point
   slippage: {kind: flat, fraction: 0.001}
   commission: {kind: fraction_of_value, fraction: 0.001}
   order: {entry: {kind: market}, exit: {kind: market}}  # order styles (M5)

@@ -2,8 +2,9 @@
 
 import logging
 from datetime import datetime, timezone
-from typing import List, Optional, Sequence
+from typing import Callable, List, Optional, Sequence
 
+from quant_core.intervals import bar_closed
 from quant_core.models import MarketDataRequest
 
 from ..core.schemas import ExternalData, IngestionEngineOutput, MarketData
@@ -32,6 +33,7 @@ class DataIngestionEngine:
         market_provider: Optional[BaseMarketDataProvider],
         external_providers: Sequence[BaseExternalDataProvider],
         subscriptions: Sequence[MarketDataRequest],
+        now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
         """
         Initializes the engine using Dependency Injection.
@@ -42,8 +44,11 @@ class DataIngestionEngine:
                                    providers (e.g., TwitterSentimentProvider).
         :param subscriptions: The specific sequence of explicit data requests this
                               engine should route to the `market_provider`.
+        :param now: The clock that decides which bars are finished (F1); a
+                    bar still in progress is dropped, never traded on.
         """
         self.market_provider = market_provider
+        self.now = now
         self.external_providers = external_providers
         self.subscriptions = subscriptions
         logger.info(
@@ -67,10 +72,17 @@ class DataIngestionEngine:
         :return: An IngestionEngineOutput object for this tick.
         """
         # 1. Get timestamp
-        timestamp = datetime.now(timezone.utc)
+        timestamp = self.now()
 
-        # 2. Fetch all market data
-        market_data_list: List[MarketData] = self._fetch_market_data()
+        # 2. Fetch all market data, finished bars only. An instrument whose
+        # bars are all still in progress is left out: with no bars it would
+        # pass as data that never has any, and be traded on every heartbeat.
+        market_data_list: List[MarketData] = []
+        for md in self._fetch_market_data():
+            closed = [b for b in md.recent_bars if bar_closed(b, timestamp)]
+            if md.recent_bars and not closed:
+                continue
+            market_data_list.append(md.model_copy(update={"recent_bars": closed}))
 
         # 3. Fetch all external data
         all_external_data: List[ExternalData] = self._fetch_external_data()

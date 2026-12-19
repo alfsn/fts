@@ -24,6 +24,7 @@ from trading_bot.execution.build import build_venue, venue_record
 from trading_bot.execution.engine import ExecutionEngine
 from trading_bot.execution.spec import SimVenueSpec
 from trading_bot.modeling import ONNXPredictor
+from trading_bot.modeling.targets import resolve_run_fill
 from trading_bot.monitoring.prediction_logger import DatabasePredictionLogger
 from trading_bot.risk_management.manager import RiskManager
 from trading_bot.risk_management.portfolio import Portfolio
@@ -41,7 +42,6 @@ def run_model_backtest(
     test_end_date: Union[str, Any],
     venue: SimVenueSpec,
     backtest_params: Optional[Dict[str, Any]] = None,
-    allow_target_mismatch: bool = False,
 ) -> Dict[str, Any]:
     """
     Runs an out-of-sample backtest simulation for a specific candidate ModelRegistryLog entry.
@@ -61,16 +61,6 @@ def run_model_backtest(
             )
             if ds:
                 test_dataset_sha = ds.hash
-
-        # The simulated venue, from the spec's fill rules (M4)
-        handler = build_venue(venue)
-        run_id = generate_backtest_run_id(
-            model_id=model_entry.model_id,
-            test_dataset_sha=test_dataset_sha,
-            # Fill rules are part of the run: two sweeps that differ only in
-            # execution must not share (and overwrite) a run_id.
-            params={**backtest_params, "venue": venue_record(venue)},
-        )
 
         # Build Strategy Components
         onnx_path = model_entry.onnx_path
@@ -119,6 +109,20 @@ def run_model_backtest(
         )
         strategy_engine = StrategyEngine(strategies=[strategy])
 
+        # The fill comes from the model's file (F1); the simulator, from the
+        # spec's fill rules (M4)
+        run_fill = resolve_run_fill(
+            [strategy], override=venue.fill_override, interval=model_entry.interval
+        )
+        handler = build_venue(venue, run_fill)
+        run_id = generate_backtest_run_id(
+            model_id=model_entry.model_id,
+            test_dataset_sha=test_dataset_sha,
+            # Fill rules are part of the run: two sweeps that differ only in
+            # execution must not share (and overwrite) a run_id.
+            params={**backtest_params, "venue": venue_record(venue, run_fill)},
+        )
+
         # Build Portfolio & Risk Management
         portfolio = Portfolio(
             initial_balance=backtest_params.get("initial_balance", 10000.0),
@@ -162,7 +166,7 @@ def run_model_backtest(
             db=db,
             instrument_id=model_entry.instrument_id,
             model_id=model_entry.model_id,
-            allow_target_mismatch=allow_target_mismatch,
+            run_fill=run_fill,
         )
         bt_result = bt_engine.run(run_id=run_id, clear_previous_run=True)
 
@@ -265,7 +269,6 @@ def run_parameter_sweep(
             test_end_date=spec.test_dates.end_date,
             venue=spec.venue,
             backtest_params=backtest_params,
-            allow_target_mismatch=spec.allow_target_mismatch,
         )
 
         trial_result = SweepTrialResult(

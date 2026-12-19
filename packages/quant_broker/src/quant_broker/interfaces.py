@@ -3,10 +3,10 @@ implements the ones it can: a YAML file is an account and a ledger, IBKR's API
 an account and a venue."""
 
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import ClassVar, FrozenSet
 
 from quant_core.models import Account, ExecutionResult, Ledger, OrderRequest
-from quant_core.price_points import PricePoint
+from quant_core.price_points import FillEvent
 
 
 class AccountReader(ABC):
@@ -25,7 +25,13 @@ class LedgerReader(ABC):
 
 class Venue(ABC):
     """Where orders go: send one, cancel one, ask how one went. fts's
-    simulator and every broker venue implement it."""
+    simulator and every broker venue implement it.
+
+    ``fill_events`` are the fill events (F1) the venue can trade at; fts
+    refuses a run whose model needs another before the venue is built. A
+    venue that lists none can't run a model."""
+
+    fill_events: ClassVar[FrozenSet[FillEvent]] = frozenset()
 
     @property
     @abstractmethod
@@ -41,12 +47,6 @@ class Venue(ABC):
     def is_paper(self) -> bool:
         """True for a broker's paper (practice) account."""
         return False
-
-    @property
-    def fill(self) -> Optional[PricePoint]:
-        """The price point a market order fills at (T1), when known. None
-        for a venue whose fill rule fts doesn't know."""
-        return None
 
     def buy_cost(self, quantity: float, price: float) -> float:
         """The cash a buy of ``quantity`` at ``price`` needs, costs included.

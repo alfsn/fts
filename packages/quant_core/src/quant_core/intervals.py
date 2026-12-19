@@ -8,10 +8,13 @@ vendor declares its rule (``BaseMarketDataProvider.gap_rule``).
 """
 
 from abc import ABC, abstractmethod
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
 import pandas as pd
+
+from .enums import BarType
+from .models import BarData
 
 _UNITS = {
     "s": timedelta(seconds=1),
@@ -48,6 +51,35 @@ def bar_end(start: datetime, interval: str) -> datetime:
     if unit in ("M", "mo", "MO", "Mo") and value:
         return (pd.Timestamp(start) + pd.DateOffset(months=int(value))).to_pydatetime()
     return start + interval_to_timedelta(interval)
+
+
+def bar_closed(bar: BarData, now: datetime) -> bool:
+    """Whether ``bar`` is final at ``now`` (F1-D9): the one rule for the
+    cache (a bar in progress is never cached) and the live feed (a bar in
+    progress is never traded on). Naive timestamps are UTC.
+
+    A bar of a day or longer is closed from 00:00 UTC after the date of its
+    last day: a daily bar at the next midnight, hours before the next open
+    auction; a weekly bar after its last day, not a week after its stamp. A
+    stand-in for the exchange's session close until S1's calendar. A shorter
+    bar is closed once it has ended. Bars without a fixed length (volume,
+    dollar) are emitted complete."""
+    if bar.bar_type != BarType.TIME or not bar.interval:
+        return True
+    start = _as_utc(bar.timestamp)
+    end = bar_end(start, bar.interval)
+    now = _as_utc(now)
+    if interval_to_timedelta(bar.interval) >= timedelta(days=1):
+        return (end - timedelta(days=1)).date() < now.date()
+    return end <= now
+
+
+def _as_utc(ts: datetime) -> datetime:
+    return (
+        ts.replace(tzinfo=timezone.utc)
+        if ts.tzinfo is None
+        else ts.astimezone(timezone.utc)
+    )
 
 
 class GapRule(ABC):

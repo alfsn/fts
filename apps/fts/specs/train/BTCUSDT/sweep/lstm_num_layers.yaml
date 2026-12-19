@@ -17,9 +17,9 @@ test_dates:
   start_date: "2026-06-01T03:30:00+00:00"
   end_date: "2026-06-21T23:00:00+00:00"
 
-# What the models predict (T1): fill to fill, h = 1 (the default), matching the
-# venue's fill {open, 1}. A target that doesn't start at the fill is refused
-# unless `allow_target_mismatch: true`.
+# What the models predict (T1): fill to fill, h = 1 (the default). The run
+# fills at its entry (F1): {open, 1} on 30m bars is the next trade. A target
+# no venue can trade is refused unless the venue sets `fill_override`.
 target:
   entry: {field: open, offset: 1}
   exit: {field: open, offset: 2}
