@@ -250,9 +250,9 @@ apps/fts/models/**/*.onnx
 # Git worktrees
 /worktrees/
 
-# Local agent PR loop state and working queue
+# Local agent PR loop state and throwaway queue overrides
 /.agent-runs/
-scripts/agent_loop/queue.yaml
+scripts/agent_loop/queue.local.yaml
 
 # Your own files (client ledgers, account files with ids): see private/README.md
 private/*

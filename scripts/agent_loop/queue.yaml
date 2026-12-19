@@ -1,0 +1,135 @@
+# Working PR queue for `scripts.agent_loop` (post-F1 roadmap from docs/BACKLOG.md).
+#
+# Parallel vs. dependent PRs:
+# - PRs with no `depends_on` are independent roots (`base: main`) and run in parallel
+#   up to `max_parallel` (override with `--parallel N`).
+# - PRs with `depends_on: [<id>]` wait for their upstream PR to finish and
+#   automatically stack on its branch (`base` defaults to the parent's `branch`).
+# - If an upstream PR stops with `needs_human`, its dependents are marked `blocked`
+#   while unrelated parallel tracks continue (pass `--fail-fast` to halt all tracks).
+#
+# Model & effort selection:
+# - Run `agy models` to list the exact model names Antigravity accepts.
+# - `effort`: none | low | medium | high | xhigh | max
+# - Precedence: defaults < top-level `roles:` < per-PR `roles:` < CLI flags.
+
+max_parallel: 2
+
+roles:
+  implementer:
+    backend: agy
+    # model: "<model from `agy models`>"
+    effort: high
+  reviewer:
+    backend: agy          # or `claude` / `codex` for cross-CLI adversarial review
+    # model: "<model from `agy models`>"
+    effort: xhigh
+  fixer:
+    backend: agy
+    # model: "<lighter/faster model if desired>"
+    effort: medium
+
+prs:
+  # ---------------------------------------------------------------------------
+  # Track A (Strategy & Research): P1 -> R2 -> R3
+  # ---------------------------------------------------------------------------
+  - id: P1
+    title: Position policy
+    branch: feat/p1-position-policy
+    base: main
+    plan: docs/plans/targets-and-positions.md#p1-design-position-policy
+    notes: >
+      Full design ready. Keep PositionPolicy part of strategy_line_id /
+      deployment_id. Note: worktrees/p1 already exists on feat/p1-position-policy;
+      make sure it is rebased onto main (post-F1) before running.
+    enabled: true
+
+  - id: R2
+    title: One experiment loop
+    branch: feat/r2-experiment-loop
+    depends_on: [P1]
+    plan: docs/plans/modularization.md#pr-sequence
+    notes: >
+      Stacks on P1. Optuna-only search, walk-forward Splitter, pluggable
+      objective/aggregate/acceptance; replaces sweep_runner. Enable after
+      locking a full R2 design section in docs/plans/.
+    enabled: false
+
+  - id: R3
+    title: Tradeable IC
+    branch: feat/r3-tradeable-ic
+    depends_on: [R2]
+    plan: docs/plans/modularization.md#pr-sequence
+    notes: >
+      Stacks on R2. IC on fillable bars + fill rate using quant_core.orders
+      and compute_forecast_metrics. Enable once R2 is ready.
+    enabled: false
+
+  # ---------------------------------------------------------------------------
+  # Track B (Live Execution): M5b -> M6 -> M7 -> M9
+  # Independent of Track A and Track C — can run in parallel with P1 and S1.
+  # ---------------------------------------------------------------------------
+  - id: M5b
+    title: Partial fills
+    branch: feat/m5b-partial-fills
+    base: main
+    plan: docs/plans/modularization.md#pr-sequence
+    notes: >
+      Independent parallel root off main (post-F1). Fill row per execution
+      (fill_id), Portfolio books pieces, held cash shrinks as pieces fill.
+      Schema change: document trading_bot.runs.reset. Enable once M5b design
+      decisions are finalized in docs/plans/.
+    enabled: false
+
+  - id: M6
+    title: Live book
+    branch: feat/m6-live-book
+    depends_on: [M5b]
+    plan: docs/plans/modularization.md#pr-sequence
+    notes: >
+      Stacks on M5b. Append-only IBKR fills as Transactions tagged with
+      deployment_id; reconcile on startup and every bar; quantity break stops
+      trading.
+    enabled: false
+
+  - id: M7
+    title: IBKR paper deployment
+    branch: feat/m7-ibkr-paper
+    depends_on: [M6]
+    plan: docs/plans/modularization.md#pr-sequence
+    notes: "Stacks on M6. One deployment on a paper account, from YAML."
+    enabled: false
+
+  - id: M9
+    title: Shadow backtest and Live page
+    branch: feat/m9-shadow-live-page
+    depends_on: [M7]
+    plan: docs/plans/modularization.md#pr-sequence
+    notes: >
+      Stacks on M7. Workbench Live page overlaying live vs shadow backtest
+      grouped by strategy_line_id.
+    enabled: false
+
+  # ---------------------------------------------------------------------------
+  # Track C (Market Sessions): S1 -> S2
+  # Independent of Track A and Track B — runs in parallel with P1 right now.
+  # ---------------------------------------------------------------------------
+  - id: S1
+    title: Exchange calendars and the session grid
+    branch: feat/s1-session-grid
+    base: main
+    plan: docs/plans/market-sessions.md#s1-exchange-calendars-and-the-session-grid-quant_core-quant_data-fts
+    notes: >
+      Full design ready; independent parallel root off main. Replaces
+      GapRule / find_gaps; NaN session holes must never be zero-filled.
+    enabled: true
+
+  - id: S2
+    title: Repair a hole from a second vendor
+    branch: feat/s2-hole-repair
+    depends_on: [S1]
+    plan: docs/plans/market-sessions.md#s2-repairing-a-hole-from-a-second-vendor-quant_data
+    notes: >
+      Stacks on S1. Blocked until a second stock bar vendor exists (e.g. IBKR
+      historical bars). Keep disabled until that prerequisite lands.
+    enabled: false

@@ -1,4 +1,4 @@
-"""Orchestrator state machine and CLI entry point for the PR agent loop."""
+"""Orchestrator state machine, parallel DAG scheduler, and CLI entry point."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,6 +22,7 @@ from scripts.agent_loop.models import (
     RolesConfig,
     RunnerConfig,
     RunState,
+    compute_execution_waves,
     load_queue,
     resolve_roles,
 )
@@ -53,12 +55,13 @@ class LoopOptions(BaseModel):
     defaults: RunnerConfig = Field(default_factory=RunnerConfig)
     queue_roles: RolesConfig = Field(default_factory=RolesConfig)
     cli_roles: RolesConfig = Field(default_factory=RolesConfig)
+    max_parallel: int = Field(default=1, ge=1)
     max_ci_retries: int = Field(default=2, ge=0)
     max_review_rounds: int = Field(default=2, ge=1)
     open_pr: bool = True
     draft_pr: bool = True
     force: bool = False
-    stop_on_failure: bool = True
+    fail_fast: bool = False
 
     def roles_for(self, pr: PRSpec) -> ResolvedRoles:
         """Resolve effective implementer/reviewer/fixer configs for one PR."""
@@ -130,11 +133,17 @@ class Orchestrator:
         self.verifier: Verifier = verifier or SubprocessVerifier()
         self.git_ops: GitOps = git_ops or SubprocessGitOps()
 
-    def _run_dir(self, pr: PRSpec) -> Path:
-        return self.options.runs_dir / pr.id
+    def _run_dir(self, pr_id: str) -> Path:
+        return self.options.runs_dir / pr_id
 
-    def _state_path(self, pr: PRSpec) -> Path:
-        return self._run_dir(pr) / "state.json"
+    def _state_path(self, pr_id: str) -> Path:
+        return self._run_dir(pr_id) / "state.json"
+
+    def _is_already_done_on_disk(self, pr_id: str) -> bool:
+        path = self._state_path(pr_id)
+        if not path.exists():
+            return False
+        return RunState.load(path).phase == "done"
 
     def _ensure_schema_file(self, run_dir: Path) -> Path:
         schema_path = run_dir / "review_schema.json"
@@ -152,12 +161,15 @@ class Orchestrator:
         state: RunState,
         last_checks: list[CheckResult],
     ) -> Path:
-        commits = self.git_ops.commit_log(worktree, pr.base)
+        base = pr.effective_base()
+        commits = self.git_ops.commit_log(worktree, base)
+        deps_str = ", ".join(pr.depends_on) if pr.depends_on else "none (independent)"
         sections = [
             f"## {pr.id}: {pr.title}",
             "",
             f"- **Plan:** `{pr.plan}`",
-            f"- **Base branch:** `{pr.base}`",
+            f"- **Base branch:** `{base}`",
+            f"- **Depends on:** {deps_str}",
             f"- **Implementer:** `{roles.implementer.describe()}`",
             f"- **Adversarial reviewer:** `{roles.reviewer.describe()}`",
             f"- **Fixer:** `{roles.fixer.describe()}`",
@@ -208,6 +220,7 @@ class Orchestrator:
         stage_label: str,
         fixer_config: RunnerConfig,
     ) -> tuple[bool, list[CheckResult]]:
+        base = pr.effective_base()
         checks = self.verifier.run_all(worktree, pr, env=env)
         _write_log(run_dir / f"ci_{stage_label}_0.log", _format_ci_log(checks))
         if all_passed(checks):
@@ -220,7 +233,7 @@ class Orchestrator:
                     "PR_ID": pr.id,
                     "PR_TITLE": pr.title,
                     "PLAN_REF": pr.plan,
-                    "BASE_BRANCH": pr.base,
+                    "BASE_BRANCH": base,
                     "FEEDBACK_KIND": "CI verification failures",
                     "FEEDBACK_BODY": format_failures(checks),
                 },
@@ -257,16 +270,17 @@ class Orchestrator:
     ) -> RunState:
         state.phase = "needs_human"
         state.error = reason
-        state.save(self._state_path(pr))
+        state.save(self._state_path(pr.id))
         self._write_pr_body(run_dir, pr, roles, worktree, state, checks)
         print(f"[{pr.id}] NEEDS HUMAN: {reason}", file=sys.stderr)
         return state
 
     def run_pr(self, pr: PRSpec) -> RunState:
         """Execute (or resume) the full lifecycle for a single PR."""
-        run_dir = self._run_dir(pr)
-        state_path = self._state_path(pr)
+        run_dir = self._run_dir(pr.id)
+        state_path = self._state_path(pr.id)
         worktree = self.git_ops.worktree_path(self.options.repo_root, pr)
+        base = pr.effective_base()
         env = shared_cache_env(self.options.repo_root)
         roles = self.options.roles_for(pr)
 
@@ -285,7 +299,7 @@ class Orchestrator:
             state = RunState(
                 pr_id=pr.id,
                 branch=pr.branch,
-                base=pr.base,
+                base=base,
                 worktree=str(worktree),
                 phase="init",
             )
@@ -293,6 +307,7 @@ class Orchestrator:
         schema_path = self._ensure_schema_file(run_dir)
         self.git_ops.ensure_worktree(self.options.repo_root, worktree, pr, env=env)
         state.worktree = str(worktree)
+        state.base = base
         state.save(state_path)
 
         last_checks: list[CheckResult] = []
@@ -312,7 +327,7 @@ class Orchestrator:
                     "PR_ID": pr.id,
                     "PR_TITLE": pr.title,
                     "PLAN_REF": pr.plan,
-                    "BASE_BRANCH": pr.base,
+                    "BASE_BRANCH": base,
                     "NOTES": pr.notes or "(none)",
                 },
             )
@@ -362,7 +377,7 @@ class Orchestrator:
                     "CI verification still failing after max_ci_retries.",
                 )
 
-            if not self.git_ops.has_commits_ahead(worktree, pr.base):
+            if not self.git_ops.has_commits_ahead(worktree, base):
                 return self._fail_needs_human(
                     pr,
                     roles,
@@ -370,7 +385,7 @@ class Orchestrator:
                     run_dir,
                     state,
                     last_checks,
-                    f"No commits ahead of {pr.base!r}; nothing to review or open a PR.",
+                    f"No commits ahead of {base!r}; nothing to review or open a PR.",
                 )
 
             dirty = self.git_ops.working_tree_status(worktree)
@@ -410,15 +425,15 @@ class Orchestrator:
                     f"{self.options.max_review_rounds} "
                     f"with {roles.reviewer.describe()}..."
                 )
-                diff_stat = self.git_ops.diff_stat(worktree, pr.base)
-                commit_log = self.git_ops.commit_log(worktree, pr.base)
+                diff_stat = self.git_ops.diff_stat(worktree, base)
+                commit_log = self.git_ops.commit_log(worktree, base)
                 prompt = render_prompt(
                     "review.md",
                     {
                         "PR_ID": pr.id,
                         "PR_TITLE": pr.title,
                         "PLAN_REF": pr.plan,
-                        "BASE_BRANCH": pr.base,
+                        "BASE_BRANCH": base,
                         "DIFF_STAT": diff_stat or "(no diff stat)",
                         "COMMIT_LOG": commit_log or "(no commits)",
                     },
@@ -503,7 +518,7 @@ class Orchestrator:
                         "PR_ID": pr.id,
                         "PR_TITLE": pr.title,
                         "PLAN_REF": pr.plan,
-                        "BASE_BRANCH": pr.base,
+                        "BASE_BRANCH": base,
                         "FEEDBACK_KIND": "Adversarial review findings (blocker/major)",
                         "FEEDBACK_BODY": f"```json\n{findings_json}\n```",
                     },
@@ -574,7 +589,7 @@ class Orchestrator:
             if self.options.open_pr:
                 print(
                     f"[{pr.id}] Pushing {pr.branch} and opening "
-                    f"{'draft ' if self.options.draft_pr else ''}PR -> {pr.base}..."
+                    f"{'draft ' if self.options.draft_pr else ''}PR -> {base}..."
                 )
                 state.pr_url = self.git_ops.push_and_create_pr(
                     worktree,
@@ -591,23 +606,120 @@ class Orchestrator:
 
         return state
 
-    def run_queue(self, prs: list[PRSpec]) -> list[RunState]:
-        """Run a sequence of PRs, optionally halting on first needs_human."""
-        results: list[RunState] = []
-        for pr in prs:
-            if not pr.enabled:
-                print(f"[{pr.id}] Disabled in queue; skipping.")
-                continue
-            state = self.run_pr(pr)
-            results.append(state)
-            if state.phase != "done" and self.options.stop_on_failure:
-                print(
-                    f"[{pr.id}] Stopping queue because phase={state.phase!r} "
-                    f"(use --continue-on-failure to proceed to independent PRs).",
-                    file=sys.stderr,
-                )
-                break
-        return results
+    def _safe_run_pr(self, pr: PRSpec) -> RunState:
+        try:
+            return self.run_pr(pr)
+        except Exception as exc:  # pragma: no cover - defensive worker guard
+            wt = self.git_ops.worktree_path(self.options.repo_root, pr)
+            state = RunState(
+                pr_id=pr.id,
+                branch=pr.branch,
+                base=pr.effective_base(),
+                worktree=str(wt),
+                phase="needs_human",
+                error=f"Unhandled error: {exc}",
+            )
+            state.save(self._state_path(pr.id))
+            print(f"[{pr.id}] NEEDS HUMAN (error): {exc}", file=sys.stderr)
+            return state
+
+    def _blocked_state(self, pr: PRSpec, reason: str) -> RunState:
+        wt = self.git_ops.worktree_path(self.options.repo_root, pr)
+        print(f"[{pr.id}] BLOCKED: {reason}", file=sys.stderr)
+        return RunState(
+            pr_id=pr.id,
+            branch=pr.branch,
+            base=pr.effective_base(),
+            worktree=str(wt),
+            phase="blocked",
+            error=reason,
+        )
+
+    def run_queue(
+        self,
+        prs: list[PRSpec],
+        *,
+        disabled_ids: set[str] | None = None,
+    ) -> list[RunState]:
+        """Run PRs respecting `depends_on` DAG, parallelizing independent PRs."""
+        active = [pr for pr in prs if pr.enabled]
+        if not active:
+            return []
+
+        active_ids = {pr.id for pr in active}
+        disabled = set(disabled_ids or ())
+        results: dict[str, RunState] = {}
+        pending: dict[str, PRSpec] = {pr.id: pr for pr in active}
+        in_flight: dict[Future[RunState], PRSpec] = {}
+        halted = False
+
+        def blocked_reason(pr: PRSpec) -> str | None:
+            for dep in pr.depends_on:
+                if dep in results and results[dep].phase != "done":
+                    dep_phase = results[dep].phase
+                    return f"Upstream dependency {dep!r} ended with {dep_phase!r}."
+                if (
+                    dep in disabled
+                    and dep not in active_ids
+                    and not self._is_already_done_on_disk(dep)
+                ):
+                    return (
+                        f"Upstream dependency {dep!r} is disabled in queue "
+                        "and not done."
+                    )
+            return None
+
+        def deps_ready(pr: PRSpec) -> bool:
+            for dep in pr.depends_on:
+                if dep in active_ids:
+                    if dep not in results or results[dep].phase != "done":
+                        return False
+                elif dep in disabled and not self._is_already_done_on_disk(dep):
+                    return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=self.options.max_parallel) as pool:
+            while pending or in_flight:
+                # Propagate blocks before scheduling ready work.
+                changed = True
+                while changed:
+                    changed = False
+                    for pr_id in list(pending):
+                        reason = blocked_reason(pending[pr_id])
+                        if reason is not None:
+                            pr = pending.pop(pr_id)
+                            results[pr_id] = self._blocked_state(pr, reason)
+                            changed = True
+
+                if not halted:
+                    slots = self.options.max_parallel - len(in_flight)
+                    if slots > 0:
+                        ready = [pr for pr in pending.values() if deps_ready(pr)][
+                            :slots
+                        ]
+                        for pr in ready:
+                            pending.pop(pr.id)
+                            fut = pool.submit(self._safe_run_pr, pr)
+                            in_flight[fut] = pr
+
+                if not in_flight:
+                    if halted and pending:
+                        for pr_id in list(pending):
+                            pr = pending.pop(pr_id)
+                            results[pr_id] = self._blocked_state(
+                                pr, "Halted by --fail-fast after an earlier failure."
+                            )
+                    break
+
+                done_futs, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                for fut in done_futs:
+                    pr = in_flight.pop(fut)
+                    state = fut.result()
+                    results[pr.id] = state
+                    if state.phase != "done" and self.options.fail_fast:
+                        halted = True
+
+        return [results[pr.id] for pr in active if pr.id in results]
 
 
 def _find_repo_root(start: Path) -> Path:
@@ -625,14 +737,20 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--queue",
         type=Path,
-        default=Path("scripts/agent_loop/queue.example.yaml"),
-        help="Path to the YAML PR queue file.",
+        default=Path("scripts/agent_loop/queue.yaml"),
+        help="Path to the YAML PR queue file (default: scripts/agent_loop/queue.yaml).",
     )
     parser.add_argument(
         "--pr",
         dest="pr_id",
         default=None,
         help="Run only the single PR with this id from the queue.",
+    )
+    parser.add_argument(
+        "--parallel",
+        type=int,
+        default=None,
+        help="Max independent PRs to run concurrently (overrides queue max_parallel).",
     )
     parser.add_argument(
         "--implementer",
@@ -693,9 +811,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Open PRs as ready for review instead of --draft.",
     )
     parser.add_argument(
-        "--continue-on-failure",
+        "--fail-fast",
         action="store_true",
-        help="Continue to the next PR even if one ends in needs_human.",
+        help="Stop launching unrelated PRs if any PR ends in needs_human.",
     )
     parser.add_argument(
         "--force",
@@ -705,7 +823,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Validate queue and print planned worktrees/commands without executing.",
+        help="Validate queue/DAG and print execution waves & commands without running.",
     )
     return parser.parse_args(argv)
 
@@ -739,6 +857,8 @@ def main(argv: list[str] | None = None) -> int:
     queue_path = args.queue if args.queue.is_absolute() else (repo_root / args.queue)
     queue = load_queue(queue_path)
     selected = _select_prs(queue.prs, args.pr_id)
+    max_parallel = args.parallel if args.parallel is not None else queue.max_parallel
+    disabled_ids = {p.id for p in queue.prs if not p.enabled}
 
     defaults = RunnerConfig(
         backend="agy",
@@ -770,45 +890,69 @@ def main(argv: list[str] | None = None) -> int:
         defaults=defaults,
         queue_roles=queue.roles,
         cli_roles=cli_roles,
+        max_parallel=max_parallel,
         max_ci_retries=args.max_ci_retries,
         max_review_rounds=args.max_review_rounds,
         open_pr=not args.no_pr,
         draft_pr=not args.ready,
         force=args.force,
-        stop_on_failure=not args.continue_on_failure,
+        fail_fast=args.fail_fast,
     )
 
     git_ops = SubprocessGitOps()
     if args.dry_run:
         missing_plans: list[str] = []
-        print(f"Queue: {queue_path} ({len(selected)} PR(s) selected)")
+        waves = compute_execution_waves(selected)
+        print(
+            f"Queue: {queue_path} ({len(selected)} enabled PR(s), "
+            f"{len(disabled_ids)} disabled, max_parallel={max_parallel})"
+        )
         print(f"Shared cache env: {shared_cache_env(repo_root)}")
-        for pr in selected:
-            roles = options.roles_for(pr)
-            plan_file = repo_root / pr.plan_file_path()
-            exists = plan_file.exists()
-            if not exists:
-                missing_plans.append(f"{pr.id}: {pr.plan_file_path()}")
-            wt = git_ops.worktree_path(repo_root, pr)
-            impl_cmd = build_command(
-                roles.implementer, "<implement-prompt>", readonly=False
-            )
-            rev_cmd = build_command(
-                roles.reviewer, "<review-prompt>", readonly=True, schema_path=None
-            )
-            fix_cmd = build_command(roles.fixer, "<fix-prompt>", readonly=False)
-            print(
-                f"\n- {pr.id}: {pr.title}\n"
-                f"  branch:      {pr.branch} (base: {pr.base})\n"
-                f"  worktree:    {wt}\n"
-                f"  plan:        {pr.plan} ({'OK' if exists else 'MISSING'})\n"
-                f"  implementer: {roles.implementer.describe()}\n"
-                f"  reviewer:    {roles.reviewer.describe()}\n"
-                f"  fixer:       {roles.fixer.describe()}\n"
-                f"  impl cmd:    {' '.join(impl_cmd)}\n"
-                f"  rev cmd:     {' '.join(rev_cmd)}\n"
-                f"  fix cmd:     {' '.join(fix_cmd)}"
-            )
+        for wave_idx, wave in enumerate(waves, start=1):
+            mode = "parallel" if len(wave) > 1 and max_parallel > 1 else "sequential"
+            ids = ", ".join(pr.id for pr in wave)
+            print(f"\n=== Wave {wave_idx} ({mode}): {ids} ===")
+            for pr in wave:
+                roles = options.roles_for(pr)
+                plan_file = repo_root / pr.plan_file_path()
+                exists = plan_file.exists()
+                if not exists:
+                    missing_plans.append(f"{pr.id}: {pr.plan_file_path()}")
+                wt = git_ops.worktree_path(repo_root, pr)
+                deps = ", ".join(pr.depends_on) if pr.depends_on else "none"
+                impl_cmd = build_command(
+                    roles.implementer, "<implement-prompt>", readonly=False
+                )
+                rev_cmd = build_command(
+                    roles.reviewer, "<review-prompt>", readonly=True, schema_path=None
+                )
+                fix_cmd = build_command(roles.fixer, "<fix-prompt>", readonly=False)
+                print(
+                    f"\n- {pr.id}: {pr.title}\n"
+                    f"  branch:      {pr.branch} (base: {pr.effective_base()})\n"
+                    f"  depends_on:  {deps}\n"
+                    f"  worktree:    {wt}\n"
+                    f"  plan:        {pr.plan} ({'OK' if exists else 'MISSING'})\n"
+                    f"  implementer: {roles.implementer.describe()}\n"
+                    f"  reviewer:    {roles.reviewer.describe()}\n"
+                    f"  fixer:       {roles.fixer.describe()}\n"
+                    f"  impl cmd:    {' '.join(impl_cmd)}\n"
+                    f"  rev cmd:     {' '.join(rev_cmd)}\n"
+                    f"  fix cmd:     {' '.join(fix_cmd)}"
+                )
+        if disabled_ids and args.pr_id is None:
+            disabled_prs = [p for p in queue.prs if not p.enabled]
+            print("\n=== Disabled PRs (enable once design plan is ready) ===")
+            for pr in disabled_prs:
+                deps = (
+                    ", ".join(pr.depends_on)
+                    if pr.depends_on
+                    else "none (parallel root)"
+                )
+                print(
+                    f"  - {pr.id}: {pr.title} "
+                    f"[base={pr.effective_base()}, depends_on={deps}]"
+                )
         if missing_plans:
             print(
                 "\nERROR: Missing plan files:\n  " + "\n  ".join(missing_plans),
@@ -818,5 +962,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     orchestrator = Orchestrator(options, git_ops=git_ops)
-    states = orchestrator.run_queue(selected)
+    states = orchestrator.run_queue(
+        selected,
+        disabled_ids=disabled_ids if args.pr_id is None else None,
+    )
     return 0 if all(s.phase == "done" for s in states) else 1

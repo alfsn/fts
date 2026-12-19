@@ -1,6 +1,6 @@
 # Agent PR Loop (`scripts/agent_loop`)
 
-CLI-agnostic local orchestrator that processes a queue of PRs from `docs/BACKLOG.md` / `docs/plans/`:
+CLI-agnostic local orchestrator that runs a DAG of PRs from `docs/BACKLOG.md` / `docs/plans/`:
 
 1. Creates (or resumes) an isolated git worktree under `worktrees/<pr-id>` with `uv sync` and shared `MARKET_CACHE_URL`.
 2. Runs an **implementer** agent (`agy`, `claude`, or `codex`) to implement the PR in logical commits.
@@ -8,9 +8,23 @@ CLI-agnostic local orchestrator that processes a queue of PRs from `docs/BACKLOG
 4. Runs a **fresh, read-only adversarial reviewer** (optionally a *different* CLI, model, and reasoning effort) enforcing a strict JSON `ReviewVerdict` schema.
 5. Loops **fixer → CI gate → adversarial reviewer** up to `--max-review-rounds`, gating only on `blocker` and `major` findings.
 6. Pushes the branch and opens a **Draft PR** via `gh pr create` (or stops locally with `--no-pr`).
-7. Moves to the next PR in the queue.
+7. Unlocks any dependent PRs in the DAG and continues until the queue finishes.
 
 All runtime state and logs live in `.agent-runs/<pr-id>/` (git-ignored), so the orchestrator never dirties your working tree and resumes cleanly after interruptions.
+
+## Parallel vs. Dependent PRs
+
+Express both parallel tracks and stacked dependencies directly in [`queue.yaml`](queue.yaml):
+
+- **Parallel (independent) PRs:** omit `depends_on` (defaults to `base: main`). All ready PRs run concurrently in separate worktrees up to `max_parallel` (or `--parallel N`).
+- **Dependent (stacked) PRs:** set `depends_on: [P1]`. The PR waits until `P1` reaches `done`, automatically sets its `base` to `P1`'s branch (`feat/p1-position-policy`), and opens a stacked PR (`gh pr create --base feat/p1-position-policy`).
+- **Failure isolation:** if an upstream PR stops with `needs_human`, its downstream dependents are automatically marked `blocked` (never run), while unrelated parallel tracks keep going unless you pass `--fail-fast`.
+- **DAG safety:** `QueueConfig` validates unique IDs/branches, missing dependencies, multi-parent base ambiguity, and cycles before anything runs.
+
+Current roadmap tracks in [`queue.yaml`](queue.yaml):
+- **Track A (Strategy & Research):** `P1` (enabled) → `R2` → `R3`
+- **Track B (Live Execution):** `M5b` → `M6` → `M7` → `M9`
+- **Track C (Market Sessions):** `S1` (enabled) → `S2`
 
 ## Choosing Models & Reasoning Effort
 
@@ -43,32 +57,23 @@ roles:
 
 ## Quick Start
 
-1. Copy the example queue and configure your models + PRs (only enable PRs with a finalized plan in `docs/plans/`):
+1. Preview the execution waves (parallel vs. dependent), resolved model/effort per role, and CLI commands without invoking any agent:
 
 ```bash
-cp scripts/agent_loop/queue.example.yaml scripts/agent_loop/queue.yaml
+uv run python -m scripts.agent_loop --dry-run
 ```
 
-2. Preview the exact worktrees, resolved model/effort per role, and CLI commands without invoking any agent:
+2. Run a single PR locally first (no push / no PR) to verify your CLI permissions and environment:
 
 ```bash
-uv run python -m scripts.agent_loop --queue scripts/agent_loop/queue.example.yaml --dry-run
+uv run python -m scripts.agent_loop --pr S1 --no-pr
 ```
 
-3. Run a single PR locally first (no push / no PR) to verify your CLI permissions and environment:
+3. Run all enabled parallel/dependent waves with cross-CLI adversarial review (requires `gh auth login` to open Draft PRs):
 
 ```bash
 uv run python -m scripts.agent_loop \
-  --queue scripts/agent_loop/queue.yaml \
-  --pr P1 \
-  --no-pr
-```
-
-4. Override models/effort on the command line (requires `gh auth login` to open Draft PRs):
-
-```bash
-uv run python -m scripts.agent_loop \
-  --queue scripts/agent_loop/queue.yaml \
+  --parallel 2 \
   --implementer agy --implementer-effort high \
   --reviewer claude --reviewer-model opus --reviewer-effort max \
   --fixer-effort medium \
@@ -80,8 +85,9 @@ uv run python -m scripts.agent_loop \
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
-| `--queue <path>` | `scripts/agent_loop/queue.example.yaml` | Declarative PR list & `roles:` config (never mutated by the runner). |
+| `--queue <path>` | `scripts/agent_loop/queue.yaml` | Declarative PR DAG & `roles:` config (never mutated by the runner). |
 | `--pr <id>` | all enabled | Run only one PR from the queue. |
+| `--parallel <N>` | `queue.yaml` `max_parallel` | Max independent PRs to run concurrently in separate worktrees. |
 | `--implementer` / `--reviewer` / `--fixer` | from `queue.yaml` (`agy`) | Override backend CLI per role (`agy`, `claude`, `codex`). |
 | `--implementer-model` / `--reviewer-model` / `--fixer-model` | from `queue.yaml` | Override model name per role (run `agy models` to list `agy` names). |
 | `--implementer-effort` / `--reviewer-effort` / `--fixer-effort` | from `queue.yaml` | Override reasoning effort per role (`none\|low\|medium\|high\|xhigh\|max`). |
@@ -90,14 +96,9 @@ uv run python -m scripts.agent_loop \
 | `--max-review-rounds` | `2` | Total adversarial review passes before stopping as `needs_human`. |
 | `--no-pr` | off | Skip `git push` and `gh pr create`; write `.agent-runs/<id>/pr_body.md` locally. |
 | `--ready` | off (draft) | Open PRs as ready for review instead of `--draft`. |
-| `--continue-on-failure` | off | Keep running later PRs if one stops with `needs_human` (only safe for independent PRs). |
+| `--fail-fast` | off | Stop scheduling unrelated parallel tracks if any PR ends in `needs_human`. |
 | `--force` | off | Ignore saved `.agent-runs/<id>/state.json` and restart from scratch. |
-| `--dry-run` | off | Validate queue + plan paths and print resolved commands without executing. |
-
-## Stacking Dependent PRs
-
-- **Independent PRs:** leave `base: main` in `queue.yaml`.
-- **Dependent PRs:** set `base: <previous-pr-branch>` so each worktree branches from the prior PR and `gh pr create --base ...` stacks the PR cleanly. Keep the default stop-on-failure behaviour so a stalled prerequisite halts downstream PRs.
+| `--dry-run` | off | Validate queue/DAG + plan paths and print execution waves without executing. |
 
 ## Tests
 

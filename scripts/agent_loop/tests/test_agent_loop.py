@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from scripts.agent_loop.models import (
     RolesConfig,
     RunnerConfig,
     RunState,
+    compute_execution_waves,
     load_queue,
     resolve_roles,
 )
@@ -31,12 +33,18 @@ from scripts.agent_loop.runners import (
 )
 
 
-def _pr(pr_id: str = "P1", branch: str = "feat/p1", base: str = "main") -> PRSpec:
+def _pr(
+    pr_id: str = "P1",
+    branch: str = "feat/p1",
+    base: str | None = "main",
+    depends_on: list[str] | None = None,
+) -> PRSpec:
     return PRSpec(
         id=pr_id,
         title=f"Title for {pr_id}",
         branch=branch,
         base=base,
+        depends_on=depends_on or [],
         plan="docs/plans/targets-and-positions.md#p1-design-position-policy",
     )
 
@@ -266,6 +274,53 @@ class TestModels:
         # Invalid effort string is rejected by Pydantic.
         with pytest.raises(ValidationError):
             RoleOverride(effort="turbo")  # type: ignore[arg-type]
+
+    def test_dag_validation_auto_stacking_and_waves(self) -> None:
+        # Single depends_on automatically stacks base onto upstream PR's branch.
+        q = QueueConfig(
+            max_parallel=2,
+            prs=[
+                _pr("P1", "feat/p1", base=None),
+                _pr("S1", "feat/s1", base=None),
+                _pr("R2", "feat/r2", base=None, depends_on=["P1"]),
+                _pr("R3", "feat/r3", base=None, depends_on=["R2"]),
+            ],
+        )
+        by_id = {p.id: p for p in q.prs}
+        assert by_id["P1"].base == "main"
+        assert by_id["S1"].base == "main"
+        assert by_id["R2"].base == "feat/p1"
+        assert by_id["R3"].base == "feat/r2"
+
+        waves = compute_execution_waves(q.prs)
+        assert [[p.id for p in w] for w in waves] == [["P1", "S1"], ["R2"], ["R3"]]
+
+        # Unknown dependency rejected.
+        with pytest.raises(ValidationError, match="unknown PR id"):
+            QueueConfig(prs=[_pr("R2", "feat/r2", depends_on=["NOPE"])])
+
+        # Self-dependency rejected.
+        with pytest.raises(ValidationError, match="cannot depend on itself"):
+            QueueConfig(prs=[_pr("P1", "feat/p1", depends_on=["P1"])])
+
+        # Cycle rejected.
+        with pytest.raises(ValidationError, match="Dependency cycle"):
+            QueueConfig(
+                prs=[
+                    _pr("A", "feat/a", depends_on=["B"]),
+                    _pr("B", "feat/b", depends_on=["A"]),
+                ]
+            )
+
+        # Multiple dependencies require explicit base.
+        with pytest.raises(ValidationError, match="explicit `base:`"):
+            QueueConfig(
+                prs=[
+                    _pr("A", "feat/a", base=None),
+                    _pr("B", "feat/b", base=None),
+                    _pr("C", "feat/c", base=None, depends_on=["A", "B"]),
+                ]
+            )
 
     def test_run_state_round_trip(self, tmp_path: Path) -> None:
         state_file = tmp_path / "state.json"
@@ -529,20 +584,135 @@ class TestOrchestrator:
         git_ops = FakeGitOps()
 
         orch = Orchestrator(
-            self._options(tmp_path, max_review_rounds=2, stop_on_failure=True),
+            self._options(tmp_path, max_review_rounds=2, fail_fast=True),
             runner=runner,
             verifier=verifier,
             git_ops=git_ops,
         )
         states = orch.run_queue([_pr("P1", "feat/p1"), _pr("P2", "feat/p2")])
 
-        assert len(states) == 1
-        assert states[0].phase == "needs_human"
-        assert states[0].review_round == 2
+        assert len(states) == 2
+        by_id = {s.pr_id: s for s in states}
+        assert by_id["P1"].phase == "needs_human"
+        assert by_id["P1"].review_round == 2
+        assert by_id["P2"].phase == "blocked"
         assert git_ops.created_prs == []
         body_path = tmp_path / ".agent-runs" / "P1" / "pr_body.md"
         assert body_path.exists()
         assert "Missing guard" in body_path.read_text(encoding="utf-8")
+
+    def test_parallel_roots_run_concurrently_and_dependents_wait(
+        self, tmp_path: Path
+    ) -> None:
+        barrier = threading.Barrier(2, timeout=5.0)
+        order_lock = threading.Lock()
+        events: list[str] = []
+        approve = json.dumps({"verdict": "approve", "summary": "OK", "findings": []})
+
+        class BarrierRunner:
+            def run(
+                self,
+                config: RunnerConfig,
+                prompt: str,
+                *,
+                cwd: Path,
+                env: dict[str, str],
+                readonly: bool,
+                schema_path: Path | None = None,
+                output_file: Path | None = None,
+            ) -> AgentInvocationResult:
+                pr_id = cwd.name.upper()
+                if not readonly:
+                    with order_lock:
+                        events.append(f"start:{pr_id}")
+                    if pr_id in ("P1", "S1"):
+                        # Only passes if P1 and S1 execute concurrently!
+                        barrier.wait()
+                    with order_lock:
+                        events.append(f"impl_done:{pr_id}")
+                    return _agent_ok("impl", backend=config.backend)
+                return _agent_ok(approve, backend=config.backend)
+
+        class AlwaysPassVerifier:
+            def run_all(
+                self, worktree: Path, pr: PRSpec, *, env: dict[str, str]
+            ) -> list[CheckResult]:
+                return [_check("lint-imports")]
+
+        q = QueueConfig(
+            max_parallel=2,
+            prs=[
+                _pr("P1", "feat/p1", base=None),
+                _pr("S1", "feat/s1", base=None),
+                _pr("R2", "feat/r2", base=None, depends_on=["P1"]),
+            ],
+        )
+        orch = Orchestrator(
+            self._options(tmp_path, max_parallel=2),
+            runner=BarrierRunner(),
+            verifier=AlwaysPassVerifier(),
+            git_ops=FakeGitOps(),
+        )
+        states = orch.run_queue(q.prs)
+        assert [s.phase for s in states] == ["done", "done", "done"]
+        # R2 must only start after P1 finishes implementing.
+        assert events.index("impl_done:P1") < events.index("start:R2")
+
+    def test_failed_upstream_blocks_dependent_but_independent_finishes(
+        self, tmp_path: Path
+    ) -> None:
+        approve = json.dumps({"verdict": "approve", "summary": "OK", "findings": []})
+
+        class PerPRRunner:
+            def run(
+                self,
+                config: RunnerConfig,
+                prompt: str,
+                *,
+                cwd: Path,
+                env: dict[str, str],
+                readonly: bool,
+                schema_path: Path | None = None,
+                output_file: Path | None = None,
+            ) -> AgentInvocationResult:
+                pr_id = cwd.name.upper()
+                if pr_id == "P1":
+                    return AgentInvocationResult(
+                        backend=config.backend,
+                        command=[config.backend],
+                        returncode=1,
+                        stdout="",
+                        stderr="boom",
+                        duration_seconds=0.1,
+                    )
+                if not readonly:
+                    return _agent_ok("impl", backend=config.backend)
+                return _agent_ok(approve, backend=config.backend)
+
+        class AlwaysPassVerifier:
+            def run_all(
+                self, worktree: Path, pr: PRSpec, *, env: dict[str, str]
+            ) -> list[CheckResult]:
+                return [_check("lint-imports")]
+
+        q = QueueConfig(
+            max_parallel=2,
+            prs=[
+                _pr("P1", "feat/p1", base=None),
+                _pr("S1", "feat/s1", base=None),
+                _pr("R2", "feat/r2", base=None, depends_on=["P1"]),
+            ],
+        )
+        orch = Orchestrator(
+            self._options(tmp_path, max_parallel=2, fail_fast=False),
+            runner=PerPRRunner(),
+            verifier=AlwaysPassVerifier(),
+            git_ops=FakeGitOps(),
+        )
+        by_id = {s.pr_id: s for s in orch.run_queue(q.prs)}
+        assert by_id["P1"].phase == "needs_human"
+        assert by_id["R2"].phase == "blocked"
+        assert by_id["S1"].phase == "done"
 
     def test_dirty_worktree_blocks_before_review(self, tmp_path: Path) -> None:
         runner = FakeRunner([_agent_ok("impl")])
@@ -560,13 +730,13 @@ class TestOrchestrator:
         assert "uncommitted changes" in (state.error or "")
         assert len(runner.calls) == 1
 
-    def test_cli_dry_run_validates_example_queue(
+    def test_cli_dry_run_validates_working_queue(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
         rc = main(
             [
                 "--queue",
-                "scripts/agent_loop/queue.example.yaml",
+                "scripts/agent_loop/queue.yaml",
                 "--implementer",
                 "agy",
                 "--implementer-model",
@@ -588,7 +758,11 @@ class TestOrchestrator:
         )
         captured = capsys.readouterr()
         assert rc == 0
+        assert "Wave 1 (parallel): P1, S1" in captured.out
         assert "P1: Position policy" in captured.out
+        assert "S1: Exchange calendars and the session grid" in captured.out
         assert "implementer: agy (model=neon, effort=high)" in captured.out
         assert "reviewer:    claude (model=opus, effort=max)" in captured.out
         assert "fixer:       agy (model=hydrogen, effort=low)" in captured.out
+        assert "Disabled PRs" in captured.out
+        assert "R2: One experiment loop" in captured.out

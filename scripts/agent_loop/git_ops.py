@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Protocol
 
@@ -81,6 +82,10 @@ def _run(
 class SubprocessGitOps:
     """Real git + uv + gh implementation following AGENTS.md worktree rules."""
 
+    def __init__(self) -> None:
+        # Serialize `git worktree add` so parallel workers don't race on .git locks.
+        self._worktree_lock = threading.Lock()
+
     def worktree_path(self, repo_root: Path, pr: PRSpec) -> Path:
         return repo_root / "worktrees" / _slugify(pr.id)
 
@@ -92,40 +97,49 @@ class SubprocessGitOps:
         *,
         env: dict[str, str],
     ) -> None:
-        if worktree.exists():
-            current = _run(
-                ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=worktree
-            ).stdout.strip()
-            if current != pr.branch:
-                raise GitOpsError(
-                    f"Existing worktree {worktree} is on branch {current!r}, "
-                    f"expected {pr.branch!r}."
-                )
-        else:
-            worktree.parent.mkdir(parents=True, exist_ok=True)
-            rel_wt = str(worktree.relative_to(repo_root))
-            branch_exists = (
-                _run(
-                    ["git", "show-ref", "--verify", f"refs/heads/{pr.branch}"],
-                    cwd=repo_root,
-                    check=False,
-                ).returncode
-                == 0
-            )
-            if branch_exists:
-                cmd = ["git", "worktree", "add", "--relative-paths", rel_wt, pr.branch]
+        base = pr.effective_base()
+        with self._worktree_lock:
+            if worktree.exists():
+                current = _run(
+                    ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=worktree
+                ).stdout.strip()
+                if current != pr.branch:
+                    raise GitOpsError(
+                        f"Existing worktree {worktree} is on branch {current!r}, "
+                        f"expected {pr.branch!r}."
+                    )
             else:
-                cmd = [
-                    "git",
-                    "worktree",
-                    "add",
-                    "--relative-paths",
-                    rel_wt,
-                    "-b",
-                    pr.branch,
-                    pr.base,
-                ]
-            _run(cmd, cwd=repo_root)
+                worktree.parent.mkdir(parents=True, exist_ok=True)
+                rel_wt = str(worktree.relative_to(repo_root))
+                branch_exists = (
+                    _run(
+                        ["git", "show-ref", "--verify", f"refs/heads/{pr.branch}"],
+                        cwd=repo_root,
+                        check=False,
+                    ).returncode
+                    == 0
+                )
+                if branch_exists:
+                    cmd = [
+                        "git",
+                        "worktree",
+                        "add",
+                        "--relative-paths",
+                        rel_wt,
+                        pr.branch,
+                    ]
+                else:
+                    cmd = [
+                        "git",
+                        "worktree",
+                        "add",
+                        "--relative-paths",
+                        rel_wt,
+                        "-b",
+                        pr.branch,
+                        base,
+                    ]
+                _run(cmd, cwd=repo_root)
 
         if not (worktree / ".venv").exists():
             _run(
@@ -188,7 +202,7 @@ class SubprocessGitOps:
             "pr",
             "create",
             "--base",
-            pr.base,
+            pr.effective_base(),
             "--head",
             pr.branch,
             "--title",

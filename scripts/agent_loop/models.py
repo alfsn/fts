@@ -22,6 +22,7 @@ Phase = Literal[
     "pr",
     "done",
     "needs_human",
+    "blocked",
 ]
 
 
@@ -135,12 +136,17 @@ class PRSpec(BaseModel):
     id: str = Field(..., min_length=1)
     title: str = Field(..., min_length=1)
     branch: str = Field(..., min_length=1)
-    base: str = "main"
+    depends_on: list[str] = Field(default_factory=list)
+    base: str | None = None
     plan: str = Field(..., min_length=1)
     notes: str = ""
     verify_extra: list[str] = Field(default_factory=list)
     roles: RolesConfig = Field(default_factory=RolesConfig)
     enabled: bool = True
+
+    def effective_base(self) -> str:
+        """Return resolved base branch (defaults to 'main' if standalone)."""
+        return self.base or "main"
 
     def plan_file_path(self) -> Path:
         """Return the plan markdown path without any #anchor fragment."""
@@ -148,25 +154,91 @@ class PRSpec(BaseModel):
 
 
 class QueueConfig(BaseModel):
-    """Top-level PR queue file schema."""
+    """Top-level PR queue file schema with DAG validation."""
 
     model_config = ConfigDict(extra="forbid")
 
+    max_parallel: int = Field(default=1, ge=1)
     roles: RolesConfig = Field(default_factory=RolesConfig)
     prs: list[PRSpec] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _check_unique_ids_and_branches(self) -> QueueConfig:
-        seen_ids: set[str] = set()
+    def _validate_dag_and_resolve_bases(self) -> QueueConfig:
+        by_id: dict[str, PRSpec] = {}
         seen_branches: set[str] = set()
         for pr in self.prs:
-            if pr.id in seen_ids:
+            if pr.id in by_id:
                 raise ValueError(f"Duplicate PR id in queue: {pr.id!r}")
             if pr.branch in seen_branches:
                 raise ValueError(f"Duplicate branch in queue: {pr.branch!r}")
-            seen_ids.add(pr.id)
+            by_id[pr.id] = pr
             seen_branches.add(pr.branch)
+
+        for pr in self.prs:
+            if len(set(pr.depends_on)) != len(pr.depends_on):
+                raise ValueError(
+                    f"PR {pr.id!r} has duplicate entries in depends_on: "
+                    f"{pr.depends_on!r}"
+                )
+            for dep in pr.depends_on:
+                if dep == pr.id:
+                    raise ValueError(f"PR {pr.id!r} cannot depend on itself.")
+                if dep not in by_id:
+                    raise ValueError(f"PR {pr.id!r} depends on unknown PR id {dep!r}.")
+            if pr.base is None:
+                if len(pr.depends_on) == 0:
+                    pr.base = "main"
+                elif len(pr.depends_on) == 1:
+                    pr.base = by_id[pr.depends_on[0]].branch
+                else:
+                    raise ValueError(
+                        f"PR {pr.id!r} has multiple depends_on ({pr.depends_on}); "
+                        f"set an explicit `base:` branch."
+                    )
+
+        # Cycle check via 3-color DFS.
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def dfs(node_id: str, trail: list[str]) -> None:
+            if node_id in visited:
+                return
+            if node_id in visiting:
+                cycle = " -> ".join([*trail, node_id])
+                raise ValueError(f"Dependency cycle detected in queue: {cycle}")
+            visiting.add(node_id)
+            for dep in by_id[node_id].depends_on:
+                dfs(dep, [*trail, node_id])
+            visiting.remove(node_id)
+            visited.add(node_id)
+
+        for pr in self.prs:
+            dfs(pr.id, [])
+
         return self
+
+
+def compute_execution_waves(prs: list[PRSpec]) -> list[list[PRSpec]]:
+    """Group PRs into topological waves; PRs within a wave can run in parallel."""
+    selected_ids = {pr.id for pr in prs}
+    remaining = list(prs)
+    done_ids: set[str] = set()
+    waves: list[list[PRSpec]] = []
+
+    while remaining:
+        wave = [
+            pr
+            for pr in remaining
+            if all(dep in done_ids for dep in pr.depends_on if dep in selected_ids)
+        ]
+        if not wave:
+            stuck = ", ".join(pr.id for pr in remaining)
+            raise ValueError(f"Cannot compute execution waves (cycle?): {stuck}")
+        waves.append(wave)
+        done_ids.update(pr.id for pr in wave)
+        remaining = [pr for pr in remaining if pr.id not in done_ids]
+
+    return waves
 
 
 def load_queue(path: Path) -> QueueConfig:
